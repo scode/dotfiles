@@ -32,7 +32,7 @@ jobs:
     runs-on: boat
     steps:
       - uses: actions/checkout@v7
-      - uses: dprint/check@v2.6
+      - uses: dprint/check@v2.7
 
   clippy:
     runs-on: boat
@@ -70,7 +70,7 @@ jobs:
       - run: cargo test
       - uses: denoland/setup-deno@v2
         with:
-          deno-version: v2.9.8
+          deno-version: v2.9.9
           cache: true
       - name: Test persistent-review source helper
         run: deno test --no-config --no-lock -A agent-skills/persistent-review/evidence.ts

@@ -572,8 +572,8 @@ guess.
   For intentionally private projects:
 
   ```markdown
-  This project is intentionally and definitely private. It's ok to have local/personal assumptions in the content of this
-  repo.
+  This project is intentionally and definitely private. It's ok to have local/personal assumptions in the content of
+  this repo.
   ```
 
 - If the user picks the public statement, that is only the declaration. Scanning the repo for existing personal details
