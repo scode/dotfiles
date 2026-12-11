@@ -52,7 +52,9 @@ ssh <login>@<host> tail -c 200000 <path>
 
 ## Collecting
 
-Run `scripts/collect` from this skill's directory. It is a read-only Deno script and takes about 20 seconds. It prints:
+Run `scripts/collect` from this skill's directory. It is a Deno script that writes nothing but its own records clone
+(and a temporary clone while catching that up). It usually takes about 20 seconds, and typically a minute and a half
+after a long idle spell, while the records clone catches up. It prints:
 
 - `NOW` in the host's local time zone.
 - The queue lines from `INDEX.md` on main, the claim time of every in-flight or landing claim with its elapsed time
@@ -75,7 +77,7 @@ Run `scripts/collect` from this skill's directory. It is a read-only Deno script
   why: report that slot as not checked, not as stalled.
 - A slot with no checkout here whose newest records commit names no host gets a line saying so: it was pushed by a
   records tool from before the `Host:` trailer, and it shows up properly after its next push with a current tool.
-- A `RECORDS unavailable` line means the records clone could not be fetched, so slots on other hosts are missing from
+- A `RECORDS unavailable` line means the collector could not read the records, so slots on other hosts are missing from
   the report: say so.
 
 Turn states are `running`, `idle`, `aborted at …`, `error=<kind> at …`, and `unknown` (nothing to decide from). An idle

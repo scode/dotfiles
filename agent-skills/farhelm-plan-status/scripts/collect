@@ -1,15 +1,17 @@
 #!/usr/bin/env -S deno run -A
-// Read-only status collector for the farhelm plan queue: the queue on GitHub main, its recent events and claim times,
+// Status collector for the farhelm plan queue: the queue on GitHub main, its recent events and claim times,
 // and for the landing monitor and every executor slot the agent session driving it (Claude Code or Codex), whether a
 // live process backs it, its turn state, the claims it mentions, and its latest messages and tool calls. Judgment is
 // left to the reader.
 //
-// It never touches a checkout: queue state comes from GitHub main, session state from the harness transcripts under
-// ~/.claude/projects and ~/.codex/sessions, and liveness from /proc. All times print in the host's local zone, and
+// It never touches a checkout or a slot's records clone: queue state comes from GitHub main, session state from the
+// harness transcripts under ~/.claude/projects and ~/.codex/sessions, and liveness from /proc. It writes only its own
+// records clone and, while reseeding that clone, a temporary one (below). All times print in the host's local zone, and
 // every claim and monitor round carries its elapsed time, so the report does no clock arithmetic of its own.
 //
 // Slots on other hosts: every agent-records commit names the slot that pushed it and, in a `Host: <login>@<tailnet
-// name>` trailer, the machine it pushed from. The collector keeps a fetch-only clone of agent-records for itself, takes
+// name>` trailer, the machine it pushed from. The collector keeps a fetch-only clone of agent-records for itself
+// (reseeded from a fresh full clone when a fetch into it fails, since a long-stale clone's fetch never finishes), takes
 // each slot's newest Host, and for a slot on another machine runs this same script there over ssh in `--slot` mode,
 // printing that output as the slot's section. Its transcript paths then read `<login>@<host>:<path>`, so the reader
 // knows to read them over ssh.
@@ -409,10 +411,97 @@ export function slotHosts(lines: string[]): Map<string, SlotHost> {
 }
 
 /**
- * Brings this collector's clone of agent-records up to date and returns each recently active slot's newest host, or an
- * error line. The repo token goes to git as an `Authorization: Bearer` header in the child's environment, the way the
- * records tool sends it, so it never reaches a command line or the clone's config; error text is cut short and has the
- * account id (the remote URL's 32-hex label) redacted.
+ * The regular files with git's partial-pack prefix that have not changed for a day. A killed fetch leaves one behind
+ * (50 to 125 MB each in the incident syncStatusClone describes), and only git's own pruning, which this fetch-only clone
+ * rarely triggers, would remove it. The age is a heuristic, not proof that no writer still holds the file; a day is far
+ * beyond any fetch, which the collector stops after a minute.
+ */
+export function strayPacks(entries: { name: string; isFile: boolean; mtime: number }[], now: number): string[] {
+  return entries.filter((e) => e.isFile && e.name.startsWith("tmp_pack_") && now - e.mtime > 86400_000)
+    .map((e) => e.name);
+}
+
+/** Deletes strayPacks from the status clone. Best-effort: a sweep that cannot finish never fails a sync. */
+async function sweepStrayPacks(): Promise<void> {
+  const dir = `${STATUS_CLONE}/objects/pack`;
+  try {
+    const entries = [];
+    for await (const e of Deno.readDir(dir)) {
+      const s = await Deno.lstat(`${dir}/${e.name}`).catch(() => undefined);
+      if (s) entries.push({ name: e.name, isFile: s.isFile, mtime: s.mtime?.getTime() ?? Date.now() });
+    }
+    for (const name of strayPacks(entries, Date.now())) await Deno.remove(`${dir}/${name}`).catch(() => {});
+  } catch {
+    // No clone yet, or an unreadable pack directory: nothing to sweep.
+  }
+}
+
+/**
+ * Brings the status clone up to date, or says why it could not.
+ *
+ * A fetch into the clone is tried first. When it fails, the clone is reseeded: a full clone goes into a private
+ * temporary directory and the status clone fetches `main` from it locally. The reseed exists because agent-records'
+ * server builds the pack for an incremental fetch, or a shallow clone, slowly, and serves only a full clone fast. After
+ * 11 idle days a fetch asked for over 125 MB at about 550 KiB/s and never finished inside its timeout, while a full clone
+ * took 15 seconds for a 20 MiB pack, so a clone that fell that far behind could never catch up by fetching. The cost is
+ * one wasted fetch timeout after a long idle gap.
+ *
+ * The clone is never moved or replaced, and git publishes the new `main` only once its objects are in, so an interrupted
+ * fetch or clone leaves `main` at either its old tip or its new one. It can leave a partial pack (swept on a later run)
+ * or, after a SIGKILL at the wrong moment, a stale `main.lock` that has to be removed by hand. A first run interrupted
+ * during `git init` can leave a half-made repository; the next run's reseed sees that git does not recognize it and
+ * runs `git init` again, which completes it. A reseed also writes a full temporary clone, about 20 MiB, while it runs.
+ * Git is pointed at the clone with
+ * `--git-dir`, so it never searches upward into an enclosing repository. Limits accepted for a status report: a reseed
+ * racing another run's sync can leave `main` at the older snapshot until the next sync, a deadline signals only git's
+ * own process (a helper can outlive it), and dax reports a git killed by a signal it did not send as exit 0, so such a
+ * fetch passes as a sync that changed nothing.
+ *
+ * Git's stderr is never passed on, because an HTTP error page can echo the request's Authorization header.
+ */
+async function syncStatusClone(remote: string, env: Record<string, string | undefined>): Promise<string | undefined> {
+  const quiet = (cmd: ReturnType<typeof $>, timeout: number) =>
+    cmd.env(env).stdout("null").stderr("null").noThrow().timeout(timeout);
+  const fetch = (from: string) =>
+    $`git --git-dir=${STATUS_CLONE} fetch -q --no-write-fetch-head ${from} +refs/heads/main:refs/heads/main`;
+  // Before anything that needs disk, so day-old leftovers from earlier failures are gone before more space is used.
+  await sweepStrayPacks();
+  if ((await quiet(fetch(remote), 60_000)).code === 0) return undefined;
+  const tmp = await Deno.makeTempDir({ prefix: "fh-records-status-" });
+  try {
+    // Init only what git does not already recognize as a repository: a missing clone, or one a killed init left
+    // half-made. Init creates missing leading directories, so a first run needs nothing set up beforehand.
+    if ((await quiet($`git --git-dir=${STATUS_CLONE} rev-parse --git-dir`, 10_000)).code !== 0) {
+      const init = await quiet($`git init -q --bare ${STATUS_CLONE}`, 10_000);
+      if (init.code !== 0) return `git init exited ${init.code}`;
+    }
+    const clone = await quiet($`git clone -q --bare ${remote} ${`${tmp}/r.git`}`, 120_000);
+    if (clone.code !== 0) return clone.code === 124 ? "clone timed out" : `clone exited ${clone.code}`;
+    const seed = await quiet(fetch(`${tmp}/r.git`), 60_000);
+    if (seed.code !== 0) return `local fetch from the fresh clone exited ${seed.code}`;
+  } finally {
+    await Deno.remove(tmp, { recursive: true }).catch(() => {});
+  }
+}
+
+/**
+ * OS-level failures (missing files, permissions, I/O errors, a full disk), as opposed to bugs and capability problems.
+ * Deno raises most of them as a Deno.errors class, but an errno it has no class for, such as EIO, arrives as a plain
+ * Error whose `code` names the errno.
+ */
+export function osError(e: unknown): boolean {
+  if (e instanceof Deno.errors.NotCapable || e instanceof Deno.errors.BadResource) return false;
+  return Object.values(Deno.errors).some((c) => e instanceof c) ||
+    (e instanceof Error && /^E[A-Z]+$/.test(String((e as { code?: unknown }).code)));
+}
+
+/**
+ * Brings this collector's clone of agent-records up to date (syncStatusClone) and returns each recently active slot's
+ * newest host, or an error line. The repo token goes to git as an `Authorization: Bearer` header in the child's
+ * environment, the way the records tool sends it, so it never reaches a command line or the clone's config. Git's
+ * repository overrides are cleared from that environment, so an inherited `GIT_DIR` cannot point a fetch at a slot's
+ * clone. OS errors while reading the config or token or syncing become an error line, so the local slots still get
+ * reported.
  */
 async function recordHosts(): Promise<Map<string, SlotHost> | string> {
   let config;
@@ -420,30 +509,45 @@ async function recordHosts(): Promise<Map<string, SlotHost> | string> {
     config = await Deno.readTextFile(RECORDS_CONFIG);
   } catch (e) {
     if (e instanceof Deno.errors.NotFound) return `no ${RECORDS_CONFIG.replace(HOME, "~")}`;
-    throw e;
+    if (!osError(e)) throw e;
+    return `records config unreadable: ${String(e).replace(HOME, "~")}`;
   }
   const remote = config.match(/^remote\s*=\s*"([^"]+)"/m)?.[1];
   const tokenFile = config.match(/^token_file\s*=\s*"([^"]+)"/m)?.[1];
   if (!remote || !tokenFile) return "records config has no remote or token_file";
-  const token = (await Deno.readTextFile(tokenFile)).trim();
+  let token;
+  try {
+    token = (await Deno.readTextFile(tokenFile)).trim();
+  } catch (e) {
+    if (!osError(e)) throw e;
+    return `records token unreadable: ${String(e).replace(HOME, "~")}`;
+  }
   const env = {
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_COUNT: "1",
     GIT_CONFIG_KEY_0: "http.extraHeader",
     GIT_CONFIG_VALUE_0: `Authorization: Bearer ${token}`,
     GIT_TERMINAL_PROMPT: "0",
+    GIT_DIR: undefined,
+    GIT_WORK_TREE: undefined,
+    GIT_COMMON_DIR: undefined,
+    GIT_OBJECT_DIRECTORY: undefined,
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
   };
   const redact = (s: string) =>
     oneLine(s.replaceAll(remote, "<records remote>").replace(/[0-9a-f]{32}/g, "<acct>"), 200);
-  const exists = await Deno.stat(`${STATUS_CLONE}/HEAD`).then(() => true, () => false);
-  const sync = exists
-    ? $`git -C ${STATUS_CLONE} fetch -q ${remote} +refs/heads/main:refs/heads/main`
-    : $`git clone -q --bare ${remote} ${STATUS_CLONE}`;
-  const r = await sync.env(env).stdout("null").stderr("piped").noThrow().timeout("60s");
-  if (r.code !== 0) return `records fetch failed: ${redact(r.stderr)}`;
-  const log = await $`git -C ${STATUS_CLONE} log --since=${`${HOST_WINDOW_DAYS}.days`} ${
-    "--format=%(trailers:key=Slot,valueonly,separator=)%x1f%(trailers:key=Host,valueonly,separator=)%x1f%cI"
-  } main`.stdout("piped").stderr("piped").noThrow();
+  let failed;
+  try {
+    failed = await syncStatusClone(remote, env);
+  } catch (e) {
+    if (!osError(e)) throw e;
+    failed = String(e);
+  }
+  if (failed !== undefined) return `records sync failed: ${redact(failed)}`;
+  // `refs/heads/main` in full, so a tag named main cannot shadow the branch the fetch updates.
+  const log =
+    await $`git --git-dir=${STATUS_CLONE} log --since=${`${HOST_WINDOW_DAYS}.days`} ${"--format=%(trailers:key=Slot,valueonly,separator=)%x1f%(trailers:key=Host,valueonly,separator=)%x1f%cI"} refs/heads/main --`
+      .env(env).stdout("piped").stderr("piped").noThrow();
   if (log.code !== 0) return `records log failed: ${redact(log.stderr)}`;
   return slotHosts(log.stdout.split("\n"));
 }
@@ -865,7 +969,11 @@ Deno.test("monitorRound takes the newest round entry in either wording", () => {
   if (underway !== '{"round":318,"underway":true,"at":"2026-01-01T13:18Z"}') throw new Error(underway);
   const ended = monitorRound([...log, "- 2026-01-01T13:57Z: r318 end 2026-01-01: landed x"]);
   if (ended?.underway !== false || ended.round !== 318) throw new Error(JSON.stringify(ended));
-  const scripted = monitorRound([...log, "- 2026-01-01T14:00Z: r319 started, head 1234abcd", "- 2026-01-01T15:00Z: r319 ended"]);
+  const scripted = monitorRound([
+    ...log,
+    "- 2026-01-01T14:00Z: r319 started, head 1234abcd",
+    "- 2026-01-01T15:00Z: r319 ended",
+  ]);
   if (scripted?.round !== 319 || scripted.underway) throw new Error(`scripted entries: ${JSON.stringify(scripted)}`);
   if (monitorRound(["- 2026-01-01T00:00Z: idle watcher restarted"]) !== undefined) throw new Error("no round");
 });
@@ -916,6 +1024,40 @@ Deno.test("configSlots reads each [[slot]]'s name and checkout and skips incompl
   ].join("\n");
   const got = JSON.stringify([...configSlots(config)]);
   if (got !== '[["exec-7","/home/agent/git/farhelm-fh-exec-7"]]') throw new Error(got);
+});
+
+/**
+ * An OS failure reading the records must become a records error line, so the local slots still get reported, while a
+ * bug or a missing permission flag must surface. EIO is the case that slipped through once: Deno has no class for it.
+ */
+Deno.test("osError accepts OS failures, including classless errnos, and rejects bugs", () => {
+  const eio = Object.assign(new Error("Input/output error (os error 5)"), { code: "EIO" });
+  const want: [unknown, boolean][] = [
+    [new Deno.errors.NotFound("x"), true],
+    [new Deno.errors.IsADirectory("x"), true],
+    [eio, true],
+    [new Deno.errors.NotCapable("x"), false],
+    [new Deno.errors.BadResource("x"), false],
+    [new TypeError("x"), false],
+    [new Error("x"), false],
+  ];
+  for (const [e, ok] of want) if (osError(e) !== ok) throw new Error(`${String(e)}: want ${ok}`);
+});
+
+/**
+ * Killed fetches left a 50 to 125 MB partial pack in the clone each time, about 700 MB over two days. The sweep must
+ * take only those: not real packs, not a recent one a fetch may still be writing, and not a non-file that happens to
+ * match the name.
+ */
+Deno.test("strayPacks takes only partial-pack files unchanged for a day", () => {
+  const now = Date.parse(T);
+  const got = strayPacks([
+    { name: "tmp_pack_old", isFile: true, mtime: now - 2 * 86400_000 },
+    { name: "tmp_pack_recent", isFile: true, mtime: now - 2 * 3600_000 },
+    { name: "tmp_pack_link", isFile: false, mtime: now - 2 * 86400_000 },
+    { name: "pack-abc.pack", isFile: true, mtime: now - 30 * 86400_000 },
+  ], now);
+  if (JSON.stringify(got) !== '["tmp_pack_old"]') throw new Error(JSON.stringify(got));
 });
 
 /**
