@@ -335,7 +335,7 @@ much the user trusts the model doing the writing. The menu, in the order and num
 
 1. A single fresh-context agent with the general charter below on opus high. The default.
 2. A single fresh-context agent with the general charter below on gpt-6.2-sol high.
-3. A single fresh-context agent with the general charter below on gpt-6.2-astra high.
+3. A single fresh-context agent with the general charter below on gpt-6.3-astra high.
 4. Other: a plain-text answer naming any other reviewer, such as another model or effort for the single agent, or a
    `pre-pr-review-swarm` run.
 
