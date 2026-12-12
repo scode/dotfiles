@@ -71,7 +71,7 @@ per-run nonce that the worker prompt pre-authorizes, so you write the plain mess
 
 1. Read the goal: the invocation text, or the goal file it names. Note any model overrides ("worker luna medium",
    "reviewer sol xhigh"); otherwise the defaults above apply. Model ids go to `codex -m` literally, so a model line
-   named alone means that line's current id: `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-luna`, or `gpt-6.2-astra`. If the
+   named alone means that line's current id: `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-luna`, or `gpt-6.3-astra`. If the
    goal file says it was written by `scode-build-goal` in shepherd mode, read `goal-file.md` next to this file in full
    before going on: it changes the run directory, the plan, and the approval below, and adds rules for the rest of the
    run. Any other goal file, including one `scode-build-goal` wrote for another mode, takes the steps below as they

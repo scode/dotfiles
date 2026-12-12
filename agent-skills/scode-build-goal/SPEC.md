@@ -267,7 +267,7 @@ whoever is judging whether a change kept the user-facing behavior intact.
   the codebase already settles.
 - The batch always presents the review-gate menu, numbered, with these four options in this order and the first marked
   as the default: a single fresh-context agent with a general correctness, design, and idiomatic-code charter on opus
-  high; the same on gpt-6.2-sol high; the same on gpt-6.2-astra high; and Other, a plain-text answer naming any other
+  high; the same on gpt-6.2-sol high; the same on gpt-6.3-astra high; and Other, a plain-text answer naming any other
   reviewer (in shepherd mode, changed as Shepherd mode says). Each reviewer runs on the model it names, cross-harness
   when the executing harness cannot reach the model natively; an Other answer naming a model without an effort runs at
   high. The user's choice is recorded in the goal file; the skill never picks a reviewer silently.

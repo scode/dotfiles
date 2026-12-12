@@ -9,7 +9,7 @@ Treat these as requests to have a separate agent perform an adversarial review o
 
 - `advrev sol`: use `gpt-6.1-sol` with high reasoning effort.
 - `advrev opus`: use `opus` with high reasoning effort.
-- `advrev astra`: use `gpt-6-astra` with high reasoning effort.
+- `advrev astra`: use `gpt-6.3-astra` with high reasoning effort.
 
 # Skillette
 
