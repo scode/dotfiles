@@ -35,16 +35,42 @@ skill's `bin/` directory to go back to running from source.
    a browser binary): command lines are visible to every user on the machine. The user clicks the link. Anything without
    the token gets a 404. Only one server runs per page; `serve` refuses to start a second one while the first is alive,
    so keep using the first (or stop it before starting another).
-4. Start `interactive-artifact wait <dir>/page.html` in the background the same way. It exits when the user submits,
-   printing the submission as Markdown. For a full submission, handle it and only then start `wait` again (starting
-   `wait` flips the page to ready). For a partial submission, move slow follow-up work to the background and start
-   `wait` again right away so you stay responsive; while a partial pass is open, `wait` preserves `status working` (see
-   "Partial submissions" below). Run only one `wait` per page at a time.
+4. **In Codex, arm the callback below before ending your turn.** In other harnesses start `interactive-artifact
+   wait <dir>/page.html` in the background the same way. It exits when the user submits, printing the submission as
+   Markdown. For a full submission, handle it and only then start `wait` again (starting `wait` flips the page to
+   ready). For a partial submission, move slow follow-up work to the background and start `wait` again right away so you
+   stay responsive; while a partial pass is open, `wait` preserves `status working` (see "Partial submissions" below).
+   Run only one `wait` per page at a time.
 5. To change the page, edit the file. The open tab updates by itself within about a second and keeps everything the user
    has entered, so never restart the server for an edit.
 6. When you are finished with the page, say so first (`status ... done`, below), wait about five seconds, then stop
    `wait` and the server. The tab then shows a calm "this page is finished" note instead of a warning. The server also
    exits on its own after `--ttl` (default `4h`); a running `wait` then exits with status 4.
+
+### Waiting in Codex
+
+Every time these instructions say to start or restart `wait`, use the following command in an interactive Codex session.
+A background command can consume the submission and exit without ever starting your next turn.
+
+```sh
+<skill-dir>/interactive-artifact wait <dir>/page.html --wake <new-absolute-run-directory>
+```
+
+Load `skillette-codex-wake-on-exit` and follow its ownership, resume and callback rules. This command runs its `start`
+for you. Give it a fresh path under your private scratch directory, outside the served directory. Run it once and read
+the startup record before handing over the link. Keep the client connected.
+
+- Record the run ID, directory, thread ID, page path and continuation in your session log. Only `watching`, `delivering`
+  or `queued` means you can end the turn expecting a callback. Report a failed start and reconcile any existing run
+  before retrying. Never fall back to a detached plain wait.
+- On callback, match the run, use the helper's `ack`, then read the reported stdout log for the submission. Running
+  another wait to retrieve it would skip it. Check the exit code and stderr for a failed wait.
+- Stop an outstanding watcher with the helper's `stop` before retiring the page. Use a new run directory each round.
+
+`wait --foreground` is for a caller that stays active and reads stdout itself. It cannot wake a session. A one-shot
+`codex exec` has no connected client to receive a later turn.
+
+### Opening the page
 
 The link opens exactly once. The initial response carries the page, its code, and its encryption key; the server will
 not deliver that response to a second reader. Do not open the URL yourself to check it. A failed initial load, a manual

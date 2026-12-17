@@ -188,6 +188,12 @@ loaded document.
 
 ## Submission semantics
 
+- **Codex waits need an explicit delivery choice.** With `CODEX_THREAD_ID` set, plain `wait` refuses before reading
+  submissions. `--foreground` hands the result to a live caller. `--wake NEW_RUN_DIR` starts the sibling
+  `skillette/codex-wake-on-exit` helper with Deno and returns its startup record. Only the run identity goes through the
+  Codex queue. Submission content stays in the private run directory outside the served tree. The callback needs an
+  interactive client to receive it. Other harnesses retain plain `wait`.
+
 - **Submissions are incremental.** Each submit reports only pending deltas (unsent comment drafts, new suggestions,
   withdrawals of sent annotations, changed picks, and the note) plus non-empty touched picks on the current page marked
   `unchanged` so the agent still sees the current answer set.
