@@ -10,8 +10,8 @@
  * - The user's work lives in a state file under `.interactive-artifact/<page name>/` next to the page, owned by the
  *   server process, so it survives live edits and server restarts. The browser saves its part as the user types.
  * - Pressing Submit turns everything pending into one numbered submission file in the same directory. `wait`
- *   blocks until an unconsumed submission exists, prints it, and exits; that exit is how a backgrounded agent
- *   command learns the user said something. Submissions queue on disk, so nothing is lost while the agent is
+ *   blocks until an unconsumed submission exists, prints it, and exits. In Codex, `wait --wake` also arranges
+ *   for that exit to start a turn. Submissions queue on disk, so nothing is lost while the agent is
  *   busy and no `wait` is running.
  * - `reply` posts the agent's answer (and optionally a resolution) to one or more threads through the running
  *   server, which is the only writer of the state file. `anchor` goes the same way, to point an open comment at new
@@ -20,14 +20,14 @@
  *
  * Usage:
  *   interactive-artifact serve PAGE.html [--port 0] [--ttl 4h] [--title TEXT]
- *   interactive-artifact wait PAGE.html [--json] [--timeout 0]
+ *   interactive-artifact wait PAGE.html [--wake NEW_RUN_DIR | --foreground] [--json] [--timeout 0]
  *   interactive-artifact reply PAGE.html ID... [--file PATH | --stdin | --text TEXT] [--resolve]
  *   interactive-artifact anchor PAGE.html ID --file PATH
  *   interactive-artifact status PAGE.html working|ready|done [--file PATH]
  */
 import { parseArgs } from "jsr:@std/cli@1.0.32/parse-args";
 import { serveDir } from "jsr:@std/http@1.1.4/file-server";
-import { basename, dirname, join, resolve } from "jsr:@std/path@1.1.6";
+import { basename, dirname, fromFileUrl, join, resolve } from "jsr:@std/path@1.1.6";
 import { assertEquals, assertRejects, assertThrows } from "jsr:@std/assert@1.0.19";
 
 /**
@@ -1194,7 +1194,7 @@ async function serve(pagePath: string, opts: { port: number; ttlMs: number; titl
   console.log(url);
   const until = opts.ttlMs ? `until ${new Date(Date.now() + opts.ttlMs).toLocaleTimeString()}` : "until killed";
   console.error(`interactive-artifact: serving ${pagePath} ${until}`);
-  console.error(`interactive-artifact: wait for the user with: interactive-artifact wait ${pagePath}`);
+  console.error(waitHint(pagePath));
   const beat = () =>
     enqueue(join(dir, "server.json"), JSON.stringify({ url, apiUrl, pid: Deno.pid, at: Date.now(), key: keyB64 }))
       .catch((e) => console.error(`interactive-artifact: heartbeat write failed: ${e.message}`));
@@ -1381,10 +1381,60 @@ function reportStatus(pagePath: string, state: "listening" | "thinking"): Promis
 
 const USAGE = `usage:
   interactive-artifact serve PAGE.html [--port 0] [--ttl 4h|0] [--title TEXT]
-  interactive-artifact wait PAGE.html [--json] [--timeout 0]
+  interactive-artifact wait PAGE.html [--wake NEW_RUN_DIR | --foreground] [--json] [--timeout 0]
   interactive-artifact reply PAGE.html ID... [--file PATH | --stdin | --text TEXT] [--resolve]
   interactive-artifact anchor PAGE.html ID --file PATH
   interactive-artifact status PAGE.html working|ready|done [--file PATH]`;
+
+/** Keep serve's handoff consistent with the command we accept in the current harness. */
+function waitHint(page: string) {
+  const suffix = Deno.env.get("CODEX_THREAD_ID") ? " --wake NEW_ABSOLUTE_RUN_DIR" : "";
+  return `interactive-artifact: wait for the user with: interactive-artifact wait ${page}${suffix}`;
+}
+
+/**
+ * Leave the submission in the wake helper's private stdout log. Only the run identity goes through the queue.
+ * The watcher re-enters through the installed launcher so compiled helpers get the same freshness check as usual.
+ * A runner can fail during startup even when the helper successfully printed a record for it.
+ */
+async function armWait(page: string, dir: string, timeout: string, json: boolean) {
+  await assertPrivateDirs(page);
+  // The server exposes sibling files. The run contains private answers, even after the tab has moved on.
+  // Resolve the existing parent since the helper creates the run directory itself.
+  const served = await Deno.realPath(dirname(page));
+  const parent = await Deno.realPath(dirname(dir));
+  if (parent === served || parent.startsWith(served + "/")) {
+    console.error("Choose a wake directory outside the served page directory.");
+    return 2;
+  }
+  const helper = fromFileUrl(new URL("../../skillette/codex-wake-on-exit/wake-on-exit", assetDir));
+  const launcher = fromFileUrl(new URL("../interactive-artifact", assetDir));
+  const result = await new Deno.Command("deno", {
+    args: [
+      "run",
+      "--no-config",
+      "--no-lock",
+      "-A",
+      helper,
+      "start",
+      dir,
+      "--",
+      launcher,
+      "wait",
+      page,
+      "--foreground",
+      "--timeout",
+      timeout,
+      ...(json ? ["--json"] : []),
+    ],
+    stdout: "piped",
+    stderr: "inherit",
+  }).output();
+  if (!result.success) return result.code;
+  const record = JSON.parse(new TextDecoder().decode(result.stdout));
+  console.log(JSON.stringify(record));
+  return ["watching", "delivering", "queued"].includes(record.phase) ? 0 : 1;
+}
 
 /**
  * The command line. `skillDir` is the skill's directory when the caller knows better than `import.meta.url`: the
@@ -1393,8 +1443,8 @@ const USAGE = `usage:
 export async function runCli(skillDir?: URL): Promise<void> {
   if (skillDir) assetDir = new URL("assets/", skillDir);
   const args = parseArgs(Deno.args, {
-    string: ["port", "ttl", "title", "timeout", "text", "file"],
-    boolean: ["help", "json", "resolve", "stdin"],
+    string: ["port", "ttl", "title", "timeout", "text", "file", "wake"],
+    boolean: ["help", "json", "resolve", "stdin", "foreground"],
     default: { port: "0", ttl: "4h", timeout: "0", text: "", file: "" },
     unknown: (arg) => {
       if (!arg.startsWith("-")) return true;
@@ -1408,6 +1458,7 @@ export async function runCli(skillDir?: URL): Promise<void> {
     Deno.exit(args.help ? 0 : 2);
   };
   if (args.help || !page) usage();
+  if ((args.wake !== undefined || args.foreground) && cmd !== "wait") usage();
   const pagePath = resolve(page);
   const duration = (flag: string, value: string) => {
     try {
@@ -1438,7 +1489,18 @@ export async function runCli(skillDir?: URL): Promise<void> {
       title: args.title,
     });
   } else if (cmd === "wait" && !rest.length) {
-    Deno.exit(await wait(pagePath, { json: args.json, timeoutMs: duration("timeout", args.timeout) }));
+    const timeoutMs = duration("timeout", args.timeout);
+    if (args.wake !== undefined) {
+      if (!args.wake || args.foreground) usage();
+      Deno.exit(await armWait(pagePath, args.wake, args.timeout, args.json));
+    }
+    // Once wait advances the cursor, a second wait cannot recover the first one's output.
+    if (Deno.env.get("CODEX_THREAD_ID") && !args.foreground) {
+      console.error(waitHint(pagePath));
+      console.error("A background wait alone cannot wake Codex. Use --foreground only for a caller reading stdout.");
+      Deno.exit(2);
+    }
+    Deno.exit(await wait(pagePath, { json: args.json, timeoutMs }));
   } else if (
     cmd === "status" && rest.length === 1 && ["working", "ready", "done"].includes(rest[0]) &&
     !args.text && !args.stdin && !args.resolve

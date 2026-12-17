@@ -32,9 +32,62 @@ const chrome = [
 });
 
 async function cli(...args: string[]): Promise<{ code: number; out: string }> {
+  // This test process reads the submission itself, even when launched inside an interactive Codex session.
+  if (args[0] === "wait") args.push("--foreground");
   const r = await new Deno.Command(SCRIPT, { args, stdout: "piped", stderr: "null" }).output();
   return { code: r.code, out: new TextDecoder().decode(r.stdout) };
 }
+
+/**
+ * A plain background wait can consume a submission without ever starting another Codex turn. Exercise the real
+ * watcher against a private queue stand-in, including a submission already waiting when the agent arms it.
+ */
+Deno.test("Codex wait refuses silent consumption and queues only the run identity", async () => {
+  const dir = await Deno.makeTempDir();
+  const served = join(dir, "served");
+  const page = join(served, "page with spaces.html");
+  const run = join(dir, "wake");
+  const state = join(served, ".interactive-artifact", "page with spaces.html");
+  const thread = crypto.randomUUID();
+  const wait = (...options: string[]) =>
+    new Deno.Command(SCRIPT, {
+      args: ["wait", page, ...options],
+      env: { CODEX_THREAD_ID: thread, PATH: dir + ":" + Deno.env.get("PATH") },
+    }).output();
+  try {
+    await Deno.writeTextFile(
+      join(dir, "codex"),
+      `#!/bin/sh
+if [ "$2" = "--help" ]; then echo '--thread --message'; exit 0; fi
+printf '%s\\n' "$@" > "$0.args"
+`,
+      { mode: 0o700 },
+    );
+    await Deno.mkdir(join(state, "submissions"), { recursive: true, mode: 0o700 });
+    await Deno.writeTextFile(join(state, "submissions", "000001.json"), '{"note":"private answer"}');
+    const bare = await wait();
+    assertEquals(bare.code, 2);
+    assertStringIncludes(new TextDecoder().decode(bare.stderr), "--wake");
+    assertEquals((await wait("--wake", join(served, "leak"))).code, 2);
+    const armed = await wait("--wake", run, "--json");
+    assertEquals(armed.code, 0, new TextDecoder().decode(armed.stderr));
+    const record = JSON.parse(new TextDecoder().decode(armed.stdout));
+    assertEquals(record.thread, thread);
+    // The helper acknowledges startup before it drains the watcher and delivers its callback.
+    const deadline = Date.now() + 30000;
+    while (JSON.parse(await Deno.readTextFile(join(run, "state.json"))).phase !== "queued") {
+      if (Date.now() > deadline) throw new Error(await Deno.readTextFile(join(run, "state.json")));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    const queued = await Deno.readTextFile(join(dir, "codex.args"));
+    assertStringIncludes(queued, "queue\n--thread\n" + thread + "\n--message\n");
+    assertStringIncludes(queued, record.id);
+    assertEquals(queued.includes("private answer"), false);
+    assertEquals(JSON.parse(await Deno.readTextFile(join(run, "stdout.log"))), [{ note: "private answer" }]);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
 
 const testApiUrls = new WeakMap<CryptoKey, string>();
 
@@ -142,7 +195,8 @@ Deno.test({
           ["/page.html"],
           ["/__interactive-artifact/state"],
           ["/__interactive-artifact/interactive-artifact.js"],
-          [`/${token.slice(0, -1)}0/`],
+          // A fixed replacement spends the one real delivery whenever the token already ends in that digit.
+          [`/${token.slice(0, -1)}${token.endsWith("0") ? "1" : "0"}/`],
           ["/__interactive-artifact/submit", {
             method: "POST",
             headers: { "x-interactive-artifact": "1" },
