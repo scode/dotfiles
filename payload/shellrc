@@ -11,3 +11,9 @@ alias codex-full-auto='codex -m gpt-6.1-sol -c model_reasoning_effort=high --san
 alias cly=claude-yolo
 alias coy=codex-yolo
 alias cof=codex-full-auto
+
+# macOS runs top setuid, so it ignores Ghostty's bundled terminfo.
+# Keep Ghostty's native terminal capabilities for everything else.
+if [[ ${OSTYPE-} == darwin* && ${TERM-} == xterm-ghostty ]]; then
+    alias top='TERM=xterm-256color /usr/bin/top'
+fi
