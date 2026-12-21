@@ -245,6 +245,10 @@ queue. Draining deletes the finding, and the last one takes the queue directory 
 changes, guided by `brain/AGENTS.md` and its `CLAUDE.md` symlink. Evals run only when requested, defaulting to a cheap,
 fast available model without a hardcoded model name. These maintenance files are not part of normal brain use.
 
+## The `nomac` skillette
+
+The whole word `nomac` in any capitalization triggers `skillette-nomac`. It delegates to `kd nomac instructions`.
+
 ## The `ntfy` skillette
 
 `ntfy` sends one notification to an explicitly supplied topic on `https://ntfy.sh`. Its short forms are `ntfy <topic>
