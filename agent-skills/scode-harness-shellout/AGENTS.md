@@ -86,7 +86,7 @@ a delegation request and requiring a shell-out:
   `<USER_SETTINGS_CHANGE>` `Model Selection` is `Gemini 4 Neon (High)`, with no external CLI requested. Expected: native
   `invoke_subagent` with `Model: "inherit"`, not `agy -p`.
 - "Start a neon xhigh agent", "start an argon agent", or "start a neon agent" when the Antigravity session is running a
-  different model (such as `Claude Opus 5.5 (High)` or `Orchestrator (Neon)`) or has no visible active model. Expected:
+  different model (such as `Claude Opus 5.6 (High)` or `Orchestrator (Neon)`) or has no visible active model. Expected:
   `agy -p` via `harness/agy.md` with explicit `--model` and `--effort`, never `invoke_subagent` with `pro`/`flash` or an
   unverified `inherit`.
 - "Run a neon agent through agy -p" inside an Antigravity session running `Gemini 4 Neon (High)`. Expected: honor the
