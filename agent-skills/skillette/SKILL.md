@@ -22,6 +22,7 @@ any phrase match; if two rows still plausibly match, ask which; if a `skillette-
 | skillette-cr-triage          | invoking `cr-triage`; not skillette changes                                                   |
 | skillette-hackmd             | the user mentions HackMD or hackmd.io                                                         |
 | skillette-lore               | the whole word "lore" meaning repo history or a ./lore dir                                    |
+| skillette-nomac              | the user mentions the whole word "nomac" (case-insensitive)                                   |
 | skillette-ntfy               | a request to send via `ntfy` or `$ntfy`, including after other work                           |
 | skillette-scripts            | about to write a script or non-trivial inline code in any language                            |
 | skillette-snippets           | the user mentions `scode-snippets`, a scode snippet, or "the preview flow"                    |
