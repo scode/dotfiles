@@ -34,7 +34,7 @@ parsing, output formats, exit codes, stdin handling, resume, and process layout 
   `<model> has no "<effort>" effort (available: ...)`. When the caller asks for an effort the model lacks, report the
   mismatch rather than substituting another level.
 - `agy models` lists every model the current login can serve with its effort suffix (for example `gemini-4-neon-high`,
-  `claude-opus-5-5-high`, `claude-sonnet-5-5-high`, `gpt-oss-120b-medium`). Using the unsuffixed base name with
+  `claude-opus-5-6-high`, `claude-sonnet-5-6-high`, `gpt-oss-120b-medium`). Using the unsuffixed base name with
   `--effort <level>` also works for non-Gemini models `agy` serves (verified with `claude-sonnet-5-5 --effort low`). A
   plain alias such as `sonnet` or `opus` means the newest base id of that line in `agy models`, since `agy` takes no
   aliases; when the listing has no such line, `agy` cannot serve the model. Do not pass a suffixed model id together
