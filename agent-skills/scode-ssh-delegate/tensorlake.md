@@ -173,7 +173,8 @@ already there before this session.
 NOTE: a named sandbox that idles while a pushed credential file is on disk gets that file captured in the platform's
 suspend snapshot, and on a borrowed sandbox this skill has no permitted way to remove that snapshot. Prefer the per-exec
 token form on borrowed sandboxes, and push a credential file to one only when the selected provider offers no
-alternative — announcing, as always, what is being transferred.
+alternative. Explain the snapshot risk when asking for permission to copy a file. Wait for explicit approval before
+sending either a file or a per-exec token.
 
 ### Transfer on a sandbox
 

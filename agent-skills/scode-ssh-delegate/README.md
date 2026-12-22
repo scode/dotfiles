@@ -8,6 +8,12 @@ NOTE: This is not a general remote-execution tool. It supports exactly four kind
 disposable: the agent may install tools, copy source, and run agents on them with permission checks disabled. Do not
 point it at machines where that is not acceptable.
 
+Whenever possible the agent keeps inference local and uses workers for compute. For example, it can send source to boat,
+build it there and pull back the log without giving the VM any agent credentials.
+
+I strongly discourage copying credentials to workers. If an agent needs to run remotely, the skill requires it to ask
+for your explicit permission before each credential transfer, including tokens passed in the environment.
+
 ## SSH hosts
 
 Give it one or more SSH targets:
@@ -23,10 +29,9 @@ The agent connects to each one right away, records its OS, CPU count, and memory
 you have never connected to before over plain `ssh` needs one manual connection first.
 
 Nothing is installed at registration. When a workflow later picks a host, the agent installs what that task needs (base
-build tools, then Claude Code or Codex if an agent is going to run there) and, with an announcement, copies over the one
-agent credential the task needs. It never forwards your SSH agent, never copies other home-directory state, and treats
-the host as having no access to private repositories: source is pushed from the local checkout, results are pulled back
-as a small explicit set of files.
+build tools, then Claude Code or Codex if an agent is going to run there). It never forwards your SSH agent, never
+copies other home-directory state, and treats the host as having no access to private repositories: source is pushed
+from the local checkout, results are pulled back as a small explicit set of files.
 
 ## Sprites
 
@@ -76,9 +81,9 @@ creates (4 vCPUs, 8 GiB of memory, and a workload-sized 10–100 GiB disk), uses
 reporting. The agent uses a smaller disk when it has a defensible estimate and defaults to the 100 GiB maximum when it
 does not; it never relies on Tensorlake's implicit 10 GiB default. Snapshot clones cannot shrink their source disk, so
 savings across a cloned burst start with a right-sized template. Unlike sprites, the stock image is Ubuntu 24.04 with no
-agent CLIs preinstalled, so the agent installs them fresh; for a burst of several similar workers it may bootstrap one
-sandbox, checkpoint it, and clone the rest from the snapshot, deleting the snapshot when the burst is done. Snapshots
-outlive their sandbox and bill storage monthly, so cleanup includes sweeping them.
+agent CLIs preinstalled. For a burst of several similar workers the agent may bootstrap one sandbox, checkpoint it, and
+clone the rest from the snapshot, deleting the snapshot when the burst is done. Snapshots outlive their sandbox and bill
+storage monthly, so cleanup includes sweeping them.
 
 ## Boat sandboxes
 
