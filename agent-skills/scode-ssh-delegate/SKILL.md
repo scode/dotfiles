@@ -58,9 +58,13 @@ use, re-read `using-workers.md` before the next delegation.
 The full rules are in `using-workers.md`, but these hold from the moment a worker is registered and are repeated here so
 that no session can act on a worker without having seen them:
 
-- Never forward the SSH agent or copy home-directory state to a worker. The only credentials that may move are one agent
-  credential for the selected provider (`~/.codex/auth.json`, `CLAUDE_CODE_OAUTH_TOKEN`, or `ANTHROPIC_API_KEY`), and
-  the transfer is announced.
+- Whenever possible, keep the agent and inference local. Use workers (including boat) for compute. The local agent
+  transfers the source, runs commands on the worker, and brings back the results.
+- Strongly discourage copying credentials to any worker. Before each transfer, ask the user and wait for explicit
+  permission for that credential and destination. Registering a worker or asking for delegation grants no such
+  permission. This applies to tokens passed through the environment too.
+- Never forward the SSH agent or copy other home-directory state. Even with permission, only one agent credential for
+  the selected provider may move (`~/.codex/auth.json`, `CLAUDE_CODE_OAUTH_TOKEN`, or `ANTHROPIC_API_KEY`).
 - A worker has no GitHub, cloud, or registry credentials and must not clone, fetch, pull, or push a private remote.
   Source is pushed from the local checkout.
 - Results come back as a small, explicitly selected set of files into local staging, never as a mirror of the remote

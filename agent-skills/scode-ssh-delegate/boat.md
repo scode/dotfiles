@@ -136,6 +136,9 @@ and snapshots are off for owned sandboxes.
 
 ## Credentials on a sandbox
 
+Keep inference local whenever possible. Before sending any credential, ask the user and wait for explicit permission for
+that transfer.
+
 The credential policy in `using-workers.md` applies unchanged; the mechanics differ. Keep every secret out of command
 text and out of local command lines, and keep it visible only to the agent run that needs it, not to builds or tests
 that run on the same sandbox.

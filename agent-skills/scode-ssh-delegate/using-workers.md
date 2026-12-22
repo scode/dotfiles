@@ -8,6 +8,12 @@ applies to SSH hosts, sprites, tensorlake sandboxes, and boat sandboxes alike; t
 (bootstrap, transport, lifecycle) are in `sprites.md`, `tensorlake.md`, and `boat.md` and take precedence where they
 differ.
 
+## Keep inference local whenever possible
+
+For a build on boat, for example, the local agent selects the source from the local checkout, sends it with `boat scp`,
+runs the build with `boat exec`, and fetches the build log for local analysis. Use the corresponding transport below for
+other workers (`rsync` over SSH, for example). Skip agent CLI setup and authentication entirely for compute-only work.
+
 ## Base packages (all kinds)
 
 Every worker — SSH host, sprite, tensorlake sandbox, or boat sandbox — gets these before anything else is installed on
@@ -42,9 +48,15 @@ installers run only when a selected CLI is missing or broken; see "Bootstrapping
 
 ## Credentials
 
-Only when another workflow has selected a worker for actual use, inspect whether its required CLI and authentication are
-ready. For Codex, copying `~/.codex/auth.json` to the same path on a headless worker is an officially supported fallback
-when the controlling host actually uses file-backed credentials. Otherwise use Codex device authentication or another
+Only check agent CLI and authentication readiness after a workflow selects the worker for a remote agent run.
+
+Avoid sending credentials to workers. A process on the worker can copy a reusable secret before you remove it. If an
+agent really has to run there, explain why local inference won't do, name the worker and credential (never its value),
+and ask the user for explicit permission. Wait for a yes before each transfer, including per-command environment
+variables, or before signing in on a worker. Without approval, keep inference local.
+
+For Codex, copying `~/.codex/auth.json` to the same path on a headless worker is an officially supported fallback when
+the controlling host actually uses file-backed credentials. Otherwise use Codex device authentication or another
 supported login path. For Claude Code automation with a Pro, Max, Team, or Enterprise subscription, prefer a token
 produced by `claude setup-token` and pass it as `CLAUDE_CODE_OAUTH_TOKEN`; do not assume its local credential cache is
 portable. A Console user may instead pass `ANTHROPIC_API_KEY` to the selected Claude invocation. These are the only
@@ -52,9 +64,9 @@ agent credentials this skill permits transferring. On a sprite, tensorlake sandb
 a sprite" in `sprites.md` or "Credentials on a sandbox" in `tensorlake.md` or `boat.md` for how they are passed and
 cleaned up.
 
-Announce the transfer because these are reusable secrets. Copy only the credential needed by the selected provider, keep
-any persisted secret readable only by the remote user, and verify authentication. Do not overwrite an existing
-credential merely because an authentication check returned an unexpected error.
+After approval, copy only the credential needed by the selected provider, keep any persisted secret readable only by the
+remote user, and verify authentication. Do not overwrite an existing credential merely because an authentication check
+returned an unexpected error.
 
 Apart from an agent credential intentionally installed as above, treat the worker as having no GitHub, cloud, or
 package-registry credentials and no access to private repository remotes. Never forward the SSH agent or copy other
