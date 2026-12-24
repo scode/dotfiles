@@ -6,8 +6,9 @@ description: >
   forms such as "$scode-ssh-delegate foo" or "$scode-ssh-delegate foo, bar, baz"; when it is followed by named sprites
   or sandboxes, such as "$scode-ssh-delegate sprites foo1 foo2", "$scode-ssh-delegate sbx foo1 foo2", or "use the
   sprites foo1 foo2"; or when it grants a sprite, sandbox, or boat budget, such as "$scode-ssh-delegate sprites:3",
-  "$scode-ssh-delegate sbx:3", "$scode-ssh-delegate boat 10", "$scode-ssh-delegate boat:10", or "it's okay to use up
-  to 3 sprites". Immediately identify each named host's, sprite's, or sandbox's OS, CPU count, and memory, then retain
+  "$scode-ssh-delegate sbx:3", "$scode-ssh-delegate boat 10", "$scode-ssh-delegate boat:10", "it's okay to use up to
+  3 sprites", or "run agents on up to 3 boats". Not for permission to use boats for builds, tests or other commands
+  ("use up to 3 boats"), which is the `boatpool` skillette. Immediately identify each named host's, sprite's, or sandbox's OS, CPU count, and memory, then retain
   the supported workers (or the budgets) for possible use by another workflow. This invocation does not request
   delegation. If retained context after compaction or resume says workers or a budget were registered, re-read this
   skill and its companion files before touching them.
@@ -40,10 +41,11 @@ a session which never touches sprites or sandboxes, or never actually delegates,
   neither-names-nor-a-number rule applies: ask rather than guess. Do not register or touch a tensorlake sandbox without
   having read the file.
 - `boat.md` — read it before classifying any argument whenever the invocation has `boat` as a whole argument or a
-  `boat:` prefix (`boat 10`, `boat:10`), or talks about boat sandboxes in natural language ("up to N boat sandboxes"). A
-  hostname that merely contains "boat" is not such a mention. It covers budget registration, sizes, credentials,
-  transfer, and the lifecycle rules that keep boat's per-start pricing cheap. Do not register or touch a boat sandbox
-  without having read the file.
+  `boat:` prefix (`boat 10`, `boat:10`), or asks in natural language for agents to run on boat sandboxes. A hostname
+  that merely contains "boat" is not such a mention. Neither is permission to use boats for running commands ("use up to
+  N boats" for builds or tests): that is `kd boatpool`, reached through the `boatpool` skillette. The file covers budget
+  registration, sizes, credentials, transfer, and the lifecycle rules that keep boat's per-start pricing cheap. Do not
+  register or touch a boat sandbox without having read the file.
 - `using-workers.md` — read it before the first command, transfer, install, or credential touches any registered worker,
   whoever asked for that: another skill, the user's instructions, or a follow-up request in the same conversation. It
   covers what may be installed on a worker, which credentials may be transferred and how, and how source and results

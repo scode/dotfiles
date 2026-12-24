@@ -8,8 +8,8 @@ NOTE: This is not a general remote-execution tool. It supports exactly four kind
 disposable: the agent may install tools, copy source, and run agents on them with permission checks disabled. Do not
 point it at machines where that is not acceptable.
 
-Whenever possible the agent keeps inference local and uses workers for compute. For example, it can send source to boat,
-build it there and pull back the log without giving the VM any agent credentials.
+Whenever possible the agent keeps inference local and uses workers for compute. For example, it can send source to an
+SSH host, build it there and pull back the log without giving the host any agent credentials.
 
 I strongly discourage copying credentials to workers. If an agent needs to run remotely, the skill requires it to ask
 for your explicit permission before each credential transfer, including tokens passed in the environment.
@@ -91,7 +91,7 @@ storage monthly, so cleanup includes sweeping them.
 installed and signed in. Only a budget is supported:
 
 ```text
-$scode-ssh-delegate boat 10      # or: boat:10, or: it's okay to use up to 10 boat sandboxes
+$scode-ssh-delegate boat 10      # or: boat:10, or: it's okay to run agents on up to 10 boat sandboxes
 ```
 
 The budget is the same concurrency cap as for sprites and sandboxes. By default the agent creates boat's `default` size
@@ -106,6 +106,10 @@ sandbox for several units of work rather than creating one per unit, never stops
 only when `boat limits` says the next start is free; paying for extra starts is left to you. A boat sandbox also does
 not stop when idle; it runs until deleted or until its fixed TTL (two hours by default, extended when needed) runs out,
 so the agent deletes every sandbox it created as soon as the work is done. Claude Code and Codex come preinstalled.
+
+This is for running agents on boats. Builds, tests and other commands go through `kd boatpool` from
+[kd](https://github.com/scode/kd) when it is installed, within the same budget. To allow only that, say "use up to 3
+boats" without invoking this skill.
 
 ## What the agent will not do
 
