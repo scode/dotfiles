@@ -10,9 +10,10 @@ differ.
 
 ## Keep inference local whenever possible
 
-For a build on boat, for example, the local agent selects the source from the local checkout, sends it with `boat scp`,
-runs the build with `boat exec`, and fetches the build log for local analysis. Use the corresponding transport below for
-other workers (`rsync` over SSH, for example). Skip agent CLI setup and authentication entirely for compute-only work.
+For a build on an SSH host, for example, the local agent selects the source from the local checkout, sends it with
+`rsync`, runs the build over SSH, and fetches the build log for local analysis. Use the corresponding transport below
+for other workers. Builds on boat go through `kd boatpool` instead (`boat.md`). Skip agent CLI setup and authentication
+entirely for compute-only work.
 
 ## Base packages (all kinds)
 

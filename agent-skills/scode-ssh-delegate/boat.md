@@ -17,16 +17,23 @@ rules below follow from them:
 - A sandbox does not stop when idle. It runs, and bills, until it is deleted or reaches a fixed deadline (its TTL),
   which counts from creation, not from the last activity, and stops it even in the middle of a command.
 
+This file is for running an agent on a boat. When the work is only commands (builds, tests, lints), follow the
+repository's own boat instructions if it has any, and otherwise `kd boatpool instructions`. The registered number covers
+both kinds of boat, but kd counts only its own: open the pool with what the number leaves after the agent boats you have
+or expect to need, and change it with `kd boatpool budget` when that changes, before you create another agent boat. If
+nothing is left, open no pool. If `kd boatpool` is not available, the rest of this file applies to commands too, since
+the user granted these boats to this skill explicitly.
+
 ## Register a budget
 
 Only the budget form exists for boat: `$scode-ssh-delegate boat:N`, `$scode-ssh-delegate boat N` where N is a bare
-positive integer, or natural language such as "it's okay to use up to N boat sandboxes". In the terse forms, `boat` must
-be a whole argument of its own (or the `boat:` prefix), and in `boat N` the integer right after it belongs to the
-budget; arguments after that are classified as usual, so `boat 10 hostA` is a budget of 10 plus the SSH host `hostA`. A
-hostname that merely contains "boat", such as `boat-runner-1`, is an SSH target. It registers a number, not workers, and
-nothing is created at invocation time. When another workflow later needs a worker, this session creates a sandbox, uses
-it, and deletes it. N caps how many owned sandboxes are alive at the same time; it is not a total the session spends
-down, so deleting a sandbox frees its slot. A budget never touches sandboxes this session did not create.
+positive integer, or natural language such as "it's okay to run agents on up to N boat sandboxes". In the terse forms,
+`boat` must be a whole argument of its own (or the `boat:` prefix), and in `boat N` the integer right after it belongs
+to the budget; arguments after that are classified as usual, so `boat 10 hostA` is a budget of 10 plus the SSH host
+`hostA`. A hostname that merely contains "boat", such as `boat-runner-1`, is an SSH target. It registers a number, not
+workers, and nothing is created at invocation time. When another workflow later needs a worker, this session creates a
+sandbox, uses it, and deletes it. N caps how many owned sandboxes are alive at the same time; it is not a total the
+session spends down, so deleting a sandbox frees its slot. A budget never touches sandboxes this session did not create.
 
 There is no borrowed form for boat. If `boat` is followed by something other than a bare positive integer (`boat foo1
 foo2`), or the user asks to use existing boat sandboxes by name, register nothing boat-related and tell the user that

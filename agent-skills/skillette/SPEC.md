@@ -245,6 +245,16 @@ queue. Draining deletes the finding, and the last one takes the queue directory 
 changes, guided by `brain/AGENTS.md` and its `CLAUDE.md` symlink. Evals run only when requested, defaulting to a cheap,
 fast available model without a hardcoded model name. These maintenance files are not part of normal brain use.
 
+## The `boatpool` skillette
+
+Permission to use boats for work, such as "use up to 3 boats" or "use up to 3 boat workers", triggers
+`skillette-boatpool`. It delegates to `kd boatpool instructions`, with the user's number as the budget, so the
+instructions always match the installed tool. Without a number, the agent asks for one. A repository's own boat
+instructions take precedence, and the agent looks for them, since `AGENTS.md` may not mention them. Without a working
+`kd boatpool` the agent says so and works without boats, and does not improvise with the `boat` CLI.
+
+It covers running commands (builds, tests, lints) on boats. Running an agent on a boat belongs to `scode-ssh-delegate`.
+
 ## The `nomac` skillette
 
 The whole word `nomac` in any capitalization triggers `skillette-nomac`. It delegates to `kd nomac instructions`.
