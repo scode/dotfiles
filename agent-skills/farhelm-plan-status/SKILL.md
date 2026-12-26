@@ -74,7 +74,10 @@ after a long idle spell, while the records clone catches up. It prints:
   entries.
 - For a slot on another host, the same section collected there, with its paths prefixed `<login>@<host>:` and a closing
   line naming the host it runs on. If ssh or the remote run fails, the section says the remote collection failed and
-  why: report that slot as not checked, not as stalled.
+  why: report that slot as not checked, not as stalled. The exception is a closing line that says `reported from this
+  host`: ssh failed, but a live session in the slot's checkout here is newer than that host's last push, so the slot has
+  most likely moved here and not pushed yet. Report it as a slot on this host, and mention the host that could not be
+  reached.
 - A slot with no checkout here whose newest records commit names no host gets a line saying so: it was pushed by a
   records tool from before the `Host:` trailer, and it shows up properly after its next push with a current tool.
 - A `RECORDS unavailable` line means the collector could not read the records, so slots on other hosts are missing from

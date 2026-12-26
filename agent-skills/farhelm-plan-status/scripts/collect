@@ -14,7 +14,9 @@
 // (reseeded from a fresh full clone when a fetch into it fails, since a long-stale clone's fetch never finishes), takes
 // each slot's newest Host, and for a slot on another machine runs this same script there over ssh in `--slot` mode,
 // printing that output as the slot's section. Its transcript paths then read `<login>@<host>:<path>`, so the reader
-// knows to read them over ssh.
+// knows to read them over ssh. A slot that moved here from a machine that is now gone keeps naming that machine until its
+// first push from here, so when ssh fails and a live session in the slot's checkout on this host is newer than that
+// machine's last push, the section comes from here instead, with a line saying so.
 //
 // Usage: collect            full report input
 //        collect --states   one line per session with its state (no GitHub calls; for confirming a nudge took)
@@ -554,14 +556,16 @@ async function recordHosts(): Promise<Map<string, SlotHost> | string> {
 
 /**
  * Runs this script on a remote slot's host for that slot alone and returns its output. ssh never prompts (BatchMode),
- * so an unreachable or unauthorized host fails fast instead of hanging the report.
+ * so an unreachable or unauthorized host fails fast instead of hanging the report. `sshError` is set when ssh exited
+ * 255 and nothing came back. That is nearly always a host that could not be reached or would not let this one in, but a
+ * connection lost before the first output looks the same.
  */
 async function collectRemote(
   slot: string,
   host: string,
   claims: Map<string, string>,
   statesOnly: boolean,
-): Promise<string> {
+): Promise<{ text: string; sshError?: string }> {
   const claimArg = [...claims].map(([id, plan]) => `${id}=${plan}`).join(",");
   const cmd = [
     REMOTE_COLLECT,
@@ -573,9 +577,11 @@ async function collectRemote(
   const r = await $`ssh -o BatchMode=yes -o ConnectTimeout=10 ${host} ${cmd}`.stdout("piped").stderr("piped").noThrow()
     .timeout("120s");
   const out = r.stdout.trimEnd();
-  if (r.code === 0) return out;
-  const failed = `${slot} remote collection on ${host} failed (exit ${r.code}): ${oneLine(r.stderr, 300)}`;
-  return out ? `${out}\n${failed}` : statesOnly ? failed : `\n######## ${slot}\n${failed}`;
+  if (r.code === 0) return { text: out };
+  const error = oneLine(r.stderr, 300);
+  const failed = `${slot} remote collection on ${host} failed (exit ${r.code}): ${error}`;
+  const text = out ? `${out}\n${failed}` : statesOnly ? failed : `\n######## ${slot}\n${failed}`;
+  return r.code === 255 && !out ? { text, sshError: error } : { text };
 }
 
 /** `--claims` as the orchestrating collector passes it; malformed pairs are dropped rather than trusted. */
@@ -710,10 +716,23 @@ export function driving(found: Session[]): Session[] {
   return live.length > 0 ? live : found.sort((a, b) => b.mtime.getTime() - a.mtime.getTime()).slice(0, 1);
 }
 
-/** Where a slot is reported from: a checkout on this host, another host over ssh, or nowhere known. */
+/**
+ * Whether a slot whose recorded host ssh could not reach runs on this host now: a live session in its checkout here
+ * wrote after that host's last push (`pushedAt`). A live process alone does not show that, since a session can be left
+ * open here after its slot moved away; reporting that one would hide a machine that is only briefly unreachable.
+ */
+export function movedHere(found: Pick<Session, "live" | "mtime">[], pushedAt: string): boolean {
+  return found.some((s) => s.live && s.mtime.getTime() > Date.parse(pushedAt));
+}
+
+/**
+ * Where a slot is reported from: a checkout on this host, another host over ssh, or nowhere known. `here` is this
+ * host's own checkout of a slot whose records name another host. It is either left over from before the slot moved
+ * away, or the slot moved back and has not pushed yet (`movedHere` tells them apart, given that host's last push `at`).
+ */
 export type Placement =
   | { label: string; kind: "local"; checkout: Checkout }
-  | { label: string; kind: "remote"; host: string }
+  | { label: string; kind: "remote"; host: string; at: string; here?: Checkout }
   | { label: string; kind: "unknown"; at: string };
 
 /** Report order: the landing monitor, then executors by number, then anything else by name. */
@@ -725,10 +744,11 @@ function slotOrder(label: string): [number, number, string] {
 
 /**
  * Decides where each slot is reported from. A slot's newest records commit names its current host. When that host is
- * another machine, the slot is collected there, even if an old checkout of it is still here (the slot moved). A local
- * checkout is otherwise reported locally, including when the records say nothing (no Host yet, records unavailable, or
- * this host's own name unknown, which makes "another machine" undecidable). A slot recently active in the records with
- * no local checkout and no Host is listed as unknown, so the report says so instead of leaving it out.
+ * another machine, the slot is collected there, even if an old checkout of it is still here (the slot moved); that
+ * checkout goes along as `here`, for when the other machine turns out to be unreachable. A local checkout is otherwise
+ * reported locally, including when the records say nothing (no Host yet, records unavailable, or this host's own name
+ * unknown, which makes "another machine" undecidable). A slot recently active in the records with no local checkout and
+ * no Host is listed as unknown, so the report says so instead of leaving it out.
  */
 export function placements(
   local: Checkout[],
@@ -740,8 +760,12 @@ export function placements(
   for (const [label, { host, at }] of hosts) {
     if (!/^[a-z0-9][a-z0-9-]*$/.test(label)) continue; // a slot name goes into the remote shell command
     const elsewhere = host !== undefined && host !== me && (me !== undefined || !out.has(label));
-    if (elsewhere) out.set(label, { label, kind: "remote", host });
-    else if (!out.has(label) && host === undefined) out.set(label, { label, kind: "unknown", at });
+    if (elsewhere) {
+      const here = local.find((c) => c.label === label);
+      out.set(label, { label, kind: "remote", host, at, ...(here ? { here } : {}) });
+    } else if (!out.has(label) && host === undefined) {
+      out.set(label, { label, kind: "unknown", at });
+    }
   }
   return [...out.values()].sort((a, b) => {
     const [x, y] = [slotOrder(a.label), slotOrder(b.label)];
@@ -749,10 +773,18 @@ export function placements(
   });
 }
 
+/** A checkout's live agent processes and the sessions that may be driving it. */
+async function sessions(cwd: string, recentCodex: Map<string, string>): Promise<{ procs: Procs; found: Session[] }> {
+  const procs = await liveProcs(cwd);
+  const claude = await claudeSession(cwd, procs.claude.length > 0);
+  return { procs, found: [...(claude ? [claude] : []), ...await codexSessions(cwd, procs, recentCodex)] };
+}
+
 /**
  * Prints one checkout's section: its live processes, the sessions driving it with state, claim mentions and recent
  * activity, and for the monitor its round. `where` is set when this runs on a slot's remote host for the orchestrating
- * collector: transcript paths then print as `<where>:<absolute path>` so the reader reads them over ssh.
+ * collector: transcript paths then print as `<where>:<absolute path>` so the reader reads them over ssh. `seen` passes
+ * in sessions the caller already looked up, so that what it decided from is what gets printed.
  */
 async function report(
   { label, cwd, log: monitorLog }: Checkout,
@@ -760,10 +792,9 @@ async function report(
   statesOnly: boolean,
   recentCodex: Map<string, string>,
   where?: string,
+  seen?: { procs: Procs; found: Session[] },
 ) {
-  const procs = await liveProcs(cwd);
-  const claude = await claudeSession(cwd, procs.claude.length > 0);
-  const found = [...(claude ? [claude] : []), ...await codexSessions(cwd, procs, recentCodex)];
+  const { procs, found } = seen ?? await sessions(cwd, recentCodex);
   const shown = (p: string) => where ? `${where}:${p}` : p.replace(HOME, "~");
   if (!statesOnly) {
     const role = monitorLog ? " (completion monitor, not an executor)" : "";
@@ -857,9 +888,22 @@ if (import.meta.main) {
       if (p.kind === "local") {
         await report(p.checkout, claims, statesOnly, recentCodex);
       } else if (p.kind === "remote") {
-        const out = await collectRemote(p.label, p.host, claims, statesOnly);
-        const lead = out.startsWith("\n") ? "" : "\n";
-        console.log(statesOnly ? out : `${lead}${out}\n(slot ${p.label} runs on ${p.host})`);
+        const { text, sshError } = await collectRemote(p.label, p.host, claims, statesOnly);
+        // A slot names its new host only on its first push, so one that moved here from a deleted VM would otherwise read
+        // as "not checked" until then. A recorded host that answers always wins.
+        if (sshError !== undefined && p.here) {
+          const seen = await sessions(p.here.cwd, recentCodex);
+          if (movedHere(seen.found, p.at)) {
+            await report(p.here, claims, statesOnly, recentCodex, undefined, seen);
+            const line =
+              `reported from this host: its last push came from ${p.host}, where ssh failed (${sshError}), ` +
+              "and a live session in its checkout here is newer than that push";
+            console.log(statesOnly ? `${p.label} ${line}` : `(slot ${p.label} ${line})`);
+            continue;
+          }
+        }
+        const lead = text.startsWith("\n") ? "" : "\n";
+        console.log(statesOnly ? text : `${lead}${text}\n(slot ${p.label} runs on ${p.host})`);
       } else {
         const line = `no checkout here, and its newest records commit (${since(p.at)}) names no host: ` +
           "it was pushed by a records tool from before the Host trailer";
@@ -1111,6 +1155,9 @@ Deno.test("placements put each slot where its newest Host says, defaulting to lo
   if (got !== "landing:local exec-1:local exec-2:local exec-3:remote exec-10:remote exec-11:unknown") {
     throw new Error(got);
   }
+  // The checkout a moved slot left here travels along, for when the other machine cannot be reached.
+  const here = placements(local, hosts, me).flatMap((p) => p.kind === "remote" ? [`${p.label}:${p.here?.cwd}`] : []);
+  if (here.join(" ") !== "exec-3:/home/agent/git/farhelm-fh-exec-3 exec-10:undefined") throw new Error(here.join(" "));
   // Without this host's own name, a local checkout cannot be told apart from a moved slot, so it stays local.
   const blind = show(placements(local, hosts, undefined));
   if (blind !== "landing:local exec-1:local exec-2:local exec-3:local exec-10:remote exec-11:unknown") {
@@ -1120,4 +1167,25 @@ Deno.test("placements put each slot where its newest Host says, defaulting to lo
   if (show(placements(local, new Map(), me)) !== "landing:local exec-1:local exec-2:local exec-3:local") {
     throw new Error("no records");
   }
+});
+
+/**
+ * When the recorded host is unreachable, this decides between the session here and "not checked". A session left open
+ * here after its slot moved away must lose, or the report shows it in place of a VM that is only briefly offline.
+ */
+Deno.test("movedHere needs a live session newer than the other host's last push", () => {
+  const pushed = "2026-01-02T10:00:00+00:00";
+  const s = (live: boolean, at: string) => ({ live, mtime: new Date(at) });
+  const cases: [string, Parameters<typeof movedHere>[0], boolean][] = [
+    ["no session", [], false],
+    ["live and newer", [s(true, "2026-01-02T10:05:00Z")], true],
+    ["live but left over from before the move", [s(true, "2026-01-02T09:00:00Z")], false],
+    ["newer but not live", [s(false, "2026-01-02T10:05:00Z")], false],
+    [
+      "live leftover beside a newer dead one",
+      [s(true, "2026-01-02T09:00:00Z"), s(false, "2026-01-02T11:00:00Z")],
+      false,
+    ],
+  ];
+  for (const [name, found, want] of cases) if (movedHere(found, pushed) !== want) throw new Error(name);
 });
