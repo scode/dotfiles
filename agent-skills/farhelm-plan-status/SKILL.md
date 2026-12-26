@@ -23,9 +23,10 @@ executor slot each). On this host the checkouts are:
   slot's clone of it, under `~/.fh-records/clones/<slot>/`, holds the live copy (Farhelm's `.agents/agent-records.md`
   describes the layout; read it from main with `gh api repos/scode/farhelm/contents/.agents/agent-records.md -H 'Accept:
   application/vnd.github.raw'`, never from a checkout). The slot is `exec-N` for `~/git/farhelm-fh-exec-N` and `landing`
-  for the monitor. The monitor logs each round to `farhelm/landing/log.md` in the `landing` clone; each executor keeps
-  its own log at `farhelm/executors/<slot>/log.md` in its clone, and a plan's log is `farhelm/plans/<plan>/log.md` in
-  the clone of whichever slot holds or last held it.
+  for the monitor. The monitor logs each round to `farhelm/landing/log.md` and records each round's plan list in
+  `farhelm/rounds/<n>/plans.txt` in the `landing` clone; each executor keeps its own log at
+  `farhelm/executors/<slot>/log.md` in its clone, and a plan's log is `farhelm/plans/<plan>/log.md` in the clone of
+  whichever slot holds or last held it.
 - An executor slot can also run on another host. Every records commit carries a `Slot:` trailer and, from a records tool
   new enough, a `Host: <login>@<tailnet name>` trailer naming the machine it was pushed from; a slot's newest commit
   says where it runs now. The collector reads these from its own fetch-only clone, `~/.fh-records/clones/status` (bare;
@@ -70,8 +71,9 @@ after a long idle spell, while the records clone catches up. It prints:
   map a plan to its executor: the owner names its claim constantly, while other executors mention it a few times in
   passing ("another executor holds …"). The monitor mentions every claim it is landing or watching, so its counts say
   nothing about ownership.
-- For the monitor only, a line `round rN started|ended <time> (<elapsed> ago)` from its log, and the log's newest
-  entries.
+- For the monitor only, a line `round rN started|ended <time> (<elapsed> ago)` from its log, a `round plans:` line
+  listing the plan slugs from `farhelm/rounds/<N>/plans.txt` while a round is under way (or `round plans not found` /
+  `round plans unreadable` when that file is missing or unreadable), and the log's newest entries.
 - For a slot on another host, the same section collected there, with its paths prefixed `<login>@<host>:` and a closing
   line naming the host it runs on. If ssh or the remote run fails, the section says the remote collection failed and
   why: report that slot as not checked, not as stalled. The exception is a closing line that says `reported from this
@@ -125,12 +127,20 @@ converts what it prints. Write:
    - Plan: the active claim the executor's session mentions far more often than the others do; when that is unclear,
      take the plan from its latest messages.
    - On plan for: that claim's time and elapsed time from the collector, for example `since 06:39 (2h10m)`.
-   - The landing row's plan and stage come from the monitor's round line and log (round start, review, checks, merging),
-     not from `INDEX.md`: a plan reads `[complete]` there until the monitor writes `landing` after its checks pass. Its
-     On plan for is the round's start. Between rounds the row reads `—` and says since when. When the collector prints
-     `monitor log not found`, the stage is unknown: say so rather than reporting the monitor as between rounds. The
-     monitor's own turn state says little, since it waits on background jobs between turns.
+   - The landing row's plan and stage come from the monitor's round line, `round plans`, and log (round start, review,
+     checks, merging), not from `INDEX.md`: a plan reads `[complete]` there until the monitor writes `landing` after its
+     checks pass. Its On plan for is the round's start. Between rounds the row reads `—` and says since when. When the
+     collector prints `monitor log not found`, the stage is unknown: say so rather than reporting the monitor as between
+     rounds. The monitor's own turn state says little, since it waits on background jobs between turns.
 3. A queue table with columns Status | Plan | Description, one row per `- [` line of `INDEX.md`, each description cut to
-   about 60 characters.
+   about 60 characters. Differentiate `[complete]` plans that are part of an underway landing round from ones waiting
+   for a later round:
+   - `[landing <id>]` in `INDEX.md`: keep `landing <id>` (the plan whose PRs the monitor is actively merging).
+   - `[complete]` in `INDEX.md` and listed in the underway round's `round plans`: show `landing (rN)` (part of the
+     monitor's current round).
+   - `[complete]` in `INDEX.md` and absent from `round plans` while a round is under way: show `complete (next round)`.
+   - Between rounds, or when the round's plan list is unavailable (`monitor log not found`, `round plans not found`,
+     `round plans unreadable`, or the monitor's remote collection failed): keep `complete` rather than guessing, and
+     note that the round's plan list could not be read when a round is under way or the monitor was not checked.
 4. Short notes on what changed since the last report and on problems only: blocks and the decision being asked for,
    send-backs, landings, stalls, errors and nudges. End with `No executor shows an error.` when that is true.
