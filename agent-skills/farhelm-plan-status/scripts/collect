@@ -42,6 +42,11 @@ const REPO = "scode/farhelm";
  */
 const MONITOR_LOG = `${HOME}/.fh-records/clones/landing/farhelm/landing/log.md`;
 /**
+ * Directory of per-round records (`<round>/plans.txt`, etc.) in the landing slot's live records clone. `landing.py
+ * round-start` writes `<round>/plans.txt` right after appending the round's start entry to `MONITOR_LOG`.
+ */
+const MONITOR_ROUNDS_DIR = `${HOME}/.fh-records/clones/landing/farhelm/rounds`;
+/**
  * The records tool's host files (Farhelm's `.agents/agent-records.md`, "Host files"): `config` names the records
  * remote, the repo token file and this host's slots and their checkouts.
  */
@@ -710,6 +715,21 @@ export function monitorRound(lines: string[]): { round: number; underway: boolea
   }
 }
 
+/**
+ * Plan slugs from a landing round's `plans.txt` (`farhelm/rounds/<n>/plans.txt`), in queue order. Each non-empty line
+ * begins with the plan slug followed by its bookmarks (`<slug> <bookmark> ...`), written once by `landing.py
+ * round-start`. `plans.txt` is not edited as individual plans merge or get sent back, so callers use it only to tell
+ * which `[complete]` plans in `INDEX.md` belong to an underway round.
+ */
+export function roundPlans(text: string): string[] {
+  const out: string[] = [];
+  for (const line of text.split("\n")) {
+    const slug = line.trim().split(/\s+/)[0];
+    if (slug) out.push(slug);
+  }
+  return out;
+}
+
 /** The sessions worth showing: every live one, else only the most recently written candidate (marked not live). */
 export function driving(found: Session[]): Session[] {
   const live = found.filter((s) => s.live);
@@ -836,7 +856,26 @@ async function report(
     try {
       const log = (await Deno.readTextFile(monitorLog)).split("\n").filter((l) => l.startsWith("- "));
       const r = monitorRound(log);
-      if (r) console.log(`round r${r.round} ${r.underway ? "started" : "ended"} ${since(r.at)}`);
+      if (r) {
+        console.log(`round r${r.round} ${r.underway ? "started" : "ended"} ${since(r.at)}`);
+        if (r.underway) {
+          const plansPath = `${MONITOR_ROUNDS_DIR}/${r.round}/plans.txt`;
+          try {
+            const plans = roundPlans(await Deno.readTextFile(plansPath));
+            console.log(`round plans: ${plans.join(", ") || "none"}`);
+          } catch (e) {
+            if (e instanceof Deno.errors.NotFound) {
+              // `landing.py` appends the log's start entry before writing `plans.txt`, and older rounds may lack it;
+              // say so explicitly so the report does not treat `[complete]` plans as waiting for the next round.
+              console.log(`round plans not found: ${shown(plansPath)}`);
+            } else if (osError(e)) {
+              console.log(`round plans unreadable: ${oneLine(String(e).replaceAll(HOME, "~"), 200)}`);
+            } else {
+              throw e;
+            }
+          }
+        }
+      }
       for (const l of log.slice(-4)) console.log(`  log ${oneLine(l, 700)}`);
     } catch (e) {
       if (!(e instanceof Deno.errors.NotFound)) throw e;
@@ -1020,6 +1059,23 @@ Deno.test("monitorRound takes the newest round entry in either wording", () => {
   ]);
   if (scripted?.round !== 319 || scripted.underway) throw new Error(`scripted entries: ${JSON.stringify(scripted)}`);
   if (monitorRound(["- 2026-01-01T00:00Z: idle watcher restarted"]) !== undefined) throw new Error("no round");
+});
+
+/**
+ * The queue table separates `[complete]` plans in the underway round from ones delivered later using `plans.txt`.
+ * Parsing only the leading slug from each non-empty line keeps bookmark lists and whitespace out of the comparison.
+ */
+Deno.test("roundPlans extracts the plan slug from each non-empty plans.txt line", () => {
+  const text = [
+    "accept-six-edge-cases plan/accept-six-edge-cases/01-a plan/accept-six-edge-cases/02-b",
+    "",
+    "  stop-first-then-clear\tplan/stop-first-then-clear/01-c  ",
+    "   ",
+    "solo-plan",
+  ].join("\n");
+  const got = JSON.stringify(roundPlans(text));
+  if (got !== '["accept-six-edge-cases","stop-first-then-clear","solo-plan"]') throw new Error(got);
+  if (roundPlans("").length !== 0 || roundPlans(" \n\t\n").length !== 0) throw new Error("empty input");
 });
 
 Deno.test("driving prefers live sessions and otherwise shows only the newest", () => {
