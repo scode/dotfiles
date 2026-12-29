@@ -37,10 +37,10 @@ executor slot each). On this host the checkouts are:
 
 Do not fetch, edit, or otherwise touch any executor or monitor checkout. That means no `git` or `jj` commands in them,
 no reading or writing files inside them, and no running their scripts. Everything this skill needs comes from places
-that are safe to read: the harness transcripts under `~/.claude/projects` and `~/.codex/sessions`, the log files in the
-slot clones under `~/.fh-records/clones/` (read the files; never run `git` there, since those clones belong to the
-records tool), `/proc`, and GitHub main through `gh api`. Do not message an executor or the monitor, and do not answer a
-blocked plan, except for the nudge below.
+that are safe to read: the harness transcripts under `~/.claude/projects` and `~/.codex/sessions`, Codex's thread index
+`~/.codex/state_*.sqlite` (read-only), the log files in the slot clones under `~/.fh-records/clones/` (read the files;
+never run `git` there, since those clones belong to the records tool), `/proc`, and GitHub main through `gh api`. Do not
+message an executor or the monitor, and do not answer a blocked plan, except for the nudge below.
 
 The same holds on another host: read only those same kinds of places there, over ssh, and run nothing else. The
 collector prints a remote transcript as `<login>@<host>:<path>`, which is exactly the ssh target and the path:
@@ -53,9 +53,8 @@ ssh <login>@<host> tail -c 200000 <path>
 
 ## Collecting
 
-Run `scripts/collect` from this skill's directory. It is a Deno script that writes nothing but its own records clone
-(and a temporary clone while catching that up). It usually takes about 20 seconds, and typically a minute and a half
-after a long idle spell, while the records clone catches up. It prints:
+Run `scripts/collect` from this skill's directory. It is a Deno script that writes only its own records clone. It
+usually takes well under a minute, and up to about four when the records server is slow or failing. It prints:
 
 - `NOW` in the host's local time zone.
 - The queue lines from `INDEX.md` on main, the claim time of every in-flight or landing claim with its elapsed time
@@ -82,6 +81,11 @@ after a long idle spell, while the records clone catches up. It prints:
   reached.
 - A slot with no checkout here whose newest records commit names no host gets a line saying so: it was pushed by a
   records tool from before the `Host:` trailer, and it shows up properly after its next push with a current tool.
+- `last Codex session unknown` means the collector found no live session in that checkout and could not look up the last
+  one. The `live:` line above it says whether a process runs there: with none, report the slot as having no live
+  process, and with a pid (a Codex that has only just started, say) as running with its state unknown.
+- `QUEUE HISTORY cut short` means a GitHub request failed. The queue itself is complete, but older claim times and
+  landings may be missing: say so if you use them.
 - A `RECORDS unavailable` line means the collector could not read the records, so slots on other hosts are missing from
   the report: say so.
 
@@ -111,9 +115,9 @@ For a session on another host, run the same command there over ssh:
 ssh <login>@<host> codex queue --thread <thread id> --message .
 ```
 
-Then run `scripts/collect --states` (a few seconds) and confirm that session shows `running`. Report the nudge and
-whether the new turn started. Any other error, an aborted turn, or a Claude Code API error goes to the user without a
-nudge.
+Then run `scripts/collect --states` (up to half a minute, since it syncs the records too) and confirm that session shows
+`running`. Report the nudge and whether the new turn started. Any other error, an aborted turn, or a Claude Code API
+error goes to the user without a nudge.
 
 ## The report
 
