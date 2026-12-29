@@ -5,13 +5,14 @@
 // left to the reader.
 //
 // It never touches a checkout or a slot's records clone: queue state comes from GitHub main, session state from the
-// harness transcripts under ~/.claude/projects and ~/.codex/sessions, and liveness from /proc. It writes only its own
-// records clone and, while reseeding that clone, a temporary one (below). All times print in the host's local zone, and
+// harness transcripts under ~/.claude/projects and ~/.codex/sessions, and liveness from /proc. Codex's own thread index
+// is read only to find the last session of a checkout where no live session was found; SQLite may create its own `-shm`
+// and `-wal` files beside it. Other than that, it writes only its own records clone (below). All times print in the host's local zone, and
 // every claim and monitor round carries its elapsed time, so the report does no clock arithmetic of its own.
 //
 // Slots on other hosts: every agent-records commit names the slot that pushed it and, in a `Host: <login>@<tailnet
 // name>` trailer, the machine it pushed from. The collector keeps a fetch-only clone of agent-records for itself
-// (reseeded from a fresh full clone when a fetch into it fails, since a long-stale clone's fetch never finishes), takes
+// (commits and directory listings, no file contents; replaced by a fresh one when a fetch into it fails), takes
 // each slot's newest Host, and for a slot on another machine runs this same script there over ssh in `--slot` mode,
 // printing that output as the slot's section. Its transcript paths then read `<login>@<host>:<path>`, so the reader
 // knows to read them over ssh. A slot that moved here from a machine that is now gone keeps naming that machine until its
@@ -24,6 +25,8 @@
 //                           one slot's section only, for this host's own checkout of that slot (what the
 //                           orchestrating collector runs over ssh on a remote slot's host)
 
+import { existsSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import $ from "jsr:@david/dax@0.50.1";
 
 const HOME = Deno.env.get("HOME")!;
@@ -62,12 +65,19 @@ const HOST_WINDOW_DAYS = 7;
 const REMOTE_COLLECT = "~/.claude/skills/farhelm-plan-status/scripts/collect";
 /** Only this much of a transcript's end is read; recent state is all the report needs. */
 const TAIL_BYTES = 4 << 20;
-/**
- * How far back the queue history is paged: far enough for a day of landings and for claim commits that a busy day has
- * pushed past the first page. One page is 100 commits, and a busy day writes about 200.
- */
+/** The window of the LANDINGS section. */
 const HISTORY_MS = 24 * 3600_000;
-const MAX_HISTORY_PAGES = 5;
+/**
+ * How many pages of queue history are fetched, 100 commits each: enough for a day of landings and for the claim commit of
+ * a long-running plan. A busy day writes about 200. All are asked for at once, since one after the other took most of a
+ * minute on a loaded host. A page that fails cuts the history short there (pagesBeforeFailure).
+ */
+const HISTORY_PAGES = 5;
+/**
+ * How many commits a new status clone starts with. A busy day has about 350, so this covers HOST_WINDOW_DAYS. More makes
+ * the server slower: 2000 took 49 seconds, and all 9000 did not finish in 80 (2026-12-29, on a loaded host).
+ */
+const SEED_COMMITS = 2500;
 
 /** A harness session for one checkout. `live` means an interactive process of that harness runs in the checkout. */
 type Session = { harness: "claude" | "codex"; id: string; path: string; mtime: Date; live: boolean };
@@ -181,15 +191,54 @@ function recent(harness: Session["harness"], events: any[]): { messages: string[
 
 // ---- Finding sessions and processes
 
-/** The last `bytes` of a file (all of it for Infinity), split into lines. */
-async function readTail(path: string, bytes = TAIL_BYTES): Promise<string[]> {
-  using f = await Deno.open(path);
-  const size = (await f.stat()).size;
-  await f.seek(Math.max(0, size - Math.min(bytes, size)), Deno.SeekMode.Start);
-  const buf = new Uint8Array(Math.min(bytes, size));
+/** The bytes of a file from `start` up to `end`, fewer when the file ends earlier. */
+async function readRange(f: Deno.FsFile, start: number, end: number): Promise<Uint8Array> {
+  await f.seek(start, Deno.SeekMode.Start);
+  const buf = new Uint8Array(end - start);
   let off = 0;
   for (let n; off < buf.length && (n = await f.read(buf.subarray(off))) !== null;) off += n;
-  return new TextDecoder().decode(buf.subarray(0, off)).split("\n");
+  return buf.subarray(0, off);
+}
+
+/** The last TAIL_BYTES of a file, split into lines. */
+async function readTail(path: string): Promise<string[]> {
+  using f = await Deno.open(path);
+  const size = (await f.stat()).size;
+  return new TextDecoder().decode(await readRange(f, Math.max(0, size - TAIL_BYTES), size)).split("\n");
+}
+
+/**
+ * The state from the newest turn boundary anywhere in a transcript, for a session whose tail holds none: a turn that has
+ * run for hours can have written hundreds of MB since it started. The file is read backwards in blocks up to the first
+ * block that settles it, and `mayDecide` picks the lines worth parsing by their text, because reading and parsing whole
+ * transcripts took about ten seconds per executor.
+ */
+export async function stateFurtherBack(
+  path: string,
+  stateOf: (events: any[]) => string,
+  mayDecide: (line: string) => boolean,
+  block = TAIL_BYTES,
+): Promise<string> {
+  using f = await Deno.open(path);
+  let rest = new Uint8Array(); // the start of a line whose end was in this block and whose beginning is in an earlier one
+  for (let end = (await f.stat()).size; end > 0;) {
+    const start = Math.max(0, end - block);
+    const read = await readRange(f, start, end);
+    const bytes = new Uint8Array(read.length + rest.length);
+    bytes.set(read);
+    bytes.set(rest, read.length);
+    // Cut at a newline byte, so neither a line nor a multi-byte character is split between two blocks.
+    const whole = start === 0 ? 0 : bytes.indexOf(10) + 1;
+    if (start > 0 && whole === 0) {
+      rest = bytes;
+    } else {
+      const state = stateOf(parse(new TextDecoder().decode(bytes.subarray(whole)).split("\n").filter(mayDecide)));
+      if (state !== "unknown") return state;
+      rest = bytes.slice(0, whole);
+    }
+    end = start;
+  }
+  return "unknown";
 }
 
 /** A file's first line, read in chunks: Codex's session_meta line embeds the instructions and can run to megabytes. */
@@ -266,12 +315,10 @@ async function claudeSession(cwd: string, live: boolean): Promise<Session | unde
 }
 
 /**
- * Codex sessions for a checkout. A live interactive Codex process holds its own rollout open, so its sessions are read
+ * The live Codex sessions of a checkout. A live interactive Codex process holds its own rollout open, so they are read
  * from /proc/<pid>/fd whatever their age; sub-agent rollouts it also holds carry a non-"cli" source and are skipped.
- * Only without a live process does this fall back to the newest-started interactive rollout of the last four days,
- * which is then marked not live.
  */
-async function codexSessions(cwd: string, procs: Procs, recentByCwd: Map<string, string>): Promise<Session[]> {
+async function liveCodexSessions(cwd: string, procs: Procs): Promise<Session[]> {
   const out: Session[] = [];
   for (const paths of procs.codex.values()) {
     for (const path of paths) {
@@ -280,54 +327,59 @@ async function codexSessions(cwd: string, procs: Procs, recentByCwd: Map<string,
       out.push({ harness: "codex", id: meta.id, path, mtime: (await Deno.stat(path)).mtime!, live: true });
     }
   }
-  const fallback = recentByCwd.get(cwd);
-  if (out.length === 0 && fallback) {
-    const meta = await codexMeta(fallback);
-    if (meta) {
-      out.push({
-        harness: "codex",
-        id: meta.id,
-        path: fallback,
-        mtime: (await Deno.stat(fallback)).mtime!,
-        live: false,
-      });
-    }
-  }
   return out;
 }
 
-/** Newest-started interactive Codex rollout per cwd among rollouts written in the last four days. */
-async function recentCodexRollouts(): Promise<Map<string, string>> {
-  const best = new Map<string, { path: string; started: string }>();
-  const cutoff = Date.now() - 4 * 86400_000;
-  async function* walk(dir: string): AsyncGenerator<string> {
-    let entries;
-    try {
-      entries = await Array.fromAsync(Deno.readDir(dir));
-    } catch (e) {
-      if (e instanceof Deno.errors.NotFound) return;
-      throw e;
-    }
-    for (const d of entries) {
-      if (d.isDirectory) yield* walk(`${dir}/${d.name}`);
-      else if (d.name.startsWith("rollout-") && d.name.endsWith(".jsonl")) yield `${dir}/${d.name}`;
-    }
+/** The newest of Codex's `state_<version>.sqlite` files among `names`, or undefined. */
+export function newestStateDb(names: string[]): string | undefined {
+  const version = (n: string) => Number(n.match(/^state_(\d+)\.sqlite$/)?.[1] ?? NaN);
+  return names.filter((n) => !Number.isNaN(version(n))).sort((a, b) => version(b) - version(a))[0];
+}
+
+/**
+ * The most recently used interactive thread of a checkout in an open Codex thread index, among those `usable` accepts by
+ * their rollout path. The index keeps threads whose rollout was deleted, and those must not hide an older one that is
+ * still there.
+ */
+export function lastThread(
+  db: DatabaseSync,
+  cwd: string,
+  usable: (path: string) => boolean,
+): { id: string; path: string } | undefined {
+  const rows = db.prepare(
+    "SELECT id, rollout_path AS path FROM threads WHERE cwd = ? AND source = 'cli' ORDER BY updated_at DESC LIMIT 20",
+  ).all(cwd);
+  for (const { id, path } of rows) {
+    if (typeof id === "string" && typeof path === "string" && usable(path)) return { id, path };
   }
-  for await (const path of walk(`${HOME}/.codex/sessions`)) {
-    let mtime;
+  return undefined;
+}
+
+/**
+ * The most recently used interactive Codex session of a checkout where no live session was found, from Codex's own thread
+ * index; undefined when there is none or its rollout is gone. Rollouts are filed by date and name their checkout only on
+ * their first line, so without the index this would mean opening every recent one: about 4000, nearly all of them
+ * sub-agents, which took minutes. The index is Codex's private format, so a release may change it. A lookup that fails
+ * is therefore an error line for the report, never a reason to fail or to scan.
+ */
+async function lastCodexSession(cwd: string): Promise<Session | string | undefined> {
+  const dir = `${HOME}/.codex`;
+  try {
+    const name = newestStateDb((await Array.fromAsync(Deno.readDir(dir))).map((d) => d.name));
+    if (!name) return undefined;
+    const db = new DatabaseSync(`${dir}/${name}`, { readOnly: true, timeout: 2000 });
+    let last;
     try {
-      mtime = (await Deno.stat(path)).mtime!;
-    } catch (e) {
-      if (e instanceof Deno.errors.NotFound) continue;
-      throw e;
+      last = lastThread(db, cwd, existsSync);
+    } finally {
+      db.close();
     }
-    if (mtime.getTime() < cutoff) continue;
-    const meta = await codexMeta(path);
-    if (meta?.source !== "cli" || !meta.cwd) continue;
-    const prev = best.get(meta.cwd);
-    if (!prev || prev.started < meta.timestamp) best.set(meta.cwd, { path, started: meta.timestamp });
+    if (!last) return undefined;
+    return { harness: "codex", ...last, mtime: (await Deno.stat(last.path)).mtime!, live: false };
+  } catch (e) {
+    if (e instanceof Deno.errors.NotFound) return undefined; // Codex was never used here, or the rollout was deleted
+    return `last Codex session unknown: ${oneLine(String(e).replaceAll(HOME, "~"), 200)}`;
   }
-  return new Map([...best].map(([cwd, v]) => [cwd, v.path]));
 }
 
 /** Whether an agent process's argv is a one-shot delegate or service rather than an interactive worker. */
@@ -446,49 +498,79 @@ async function sweepStrayPacks(): Promise<void> {
 /**
  * Brings the status clone up to date, or says why it could not.
  *
- * A fetch into the clone is tried first. When it fails, the clone is reseeded: a full clone goes into a private
- * temporary directory and the status clone fetches `main` from it locally. The reseed exists because agent-records'
- * server builds the pack for an incremental fetch, or a shallow clone, slowly, and serves only a full clone fast. After
- * 11 idle days a fetch asked for over 125 MB at about 550 KiB/s and never finished inside its timeout, while a full clone
- * took 15 seconds for a 20 MiB pack, so a clone that fell that far behind could never catch up by fetching. The cost is
- * one wasted fetch timeout after a long idle gap.
+ * Only commit messages are read here, so every fetch leaves file contents out (`--filter=blob:none`). That is what makes
+ * it fast enough: the records' server sends almost the whole file for each version of it, and catching up on nine hours
+ * of pushes, 1.7 MB this way in 26 seconds, was more than 79 MB with them and did not finish in 150 (2026-12-29). The
+ * server honours the filter only over protocol v2. That is also the protocol over which it can answer HTTP 500 to a clone
+ * that is behind, which is one reason for the fallback.
  *
- * The clone is never moved or replaced, and git publishes the new `main` only once its objects are in, so an interrupted
- * fetch or clone leaves `main` at either its old tip or its new one. It can leave a partial pack (swept on a later run)
- * or, after a SIGKILL at the wrong moment, a stale `main.lock` that has to be removed by hand. A first run interrupted
- * during `git init` can leave a half-made repository; the next run's reseed sees that git does not recognize it and
- * runs `git init` again, which completes it. A reseed also writes a full temporary clone, about 20 MiB, while it runs.
- * Git is pointed at the clone with
- * `--git-dir`, so it never searches upward into an enclosing repository. Limits accepted for a status report: a reseed
- * racing another run's sync can leave `main` at the older snapshot until the next sync, a deadline signals only git's
- * own process (a helper can outlive it), and dax reports a git killed by a signal it did not send as exit 0, so such a
- * fetch passes as a sync that changed nothing.
+ * When the fetch fails, a new clone with just the last SEED_COMMITS commits is made beside the old one and takes its
+ * place. It asks for no common history, so it works when the old clone is damaged, half-made, missing, or refused. An
+ * interrupted run leaves either clone whole; a `status-*` directory it leaves is swept after a day. Two runs
+ * replacing the clone at once may make one of them report a failed sync, which is accepted for a status report.
  *
- * Git's stderr is never passed on, because an HTTP error page can echo the request's Authorization header.
+ * Git is pointed at the clone with `--git-dir`, so it never searches upward into an enclosing repository. A deadline
+ * signals only git's own process (a helper can outlive it), and dax reports a git killed by a signal it did not send as
+ * exit 0, so such a fetch passes as a sync that changed nothing. Git's stderr is never passed on, because an HTTP error
+ * page can echo the request's Authorization header.
  */
 async function syncStatusClone(remote: string, env: Record<string, string | undefined>): Promise<string | undefined> {
   const quiet = (cmd: ReturnType<typeof $>, timeout: number) =>
     cmd.env(env).stdout("null").stderr("null").noThrow().timeout(timeout);
-  const fetch = (from: string) =>
-    $`git --git-dir=${STATUS_CLONE} fetch -q --no-write-fetch-head ${from} +refs/heads/main:refs/heads/main`;
+  // A filtered fetch needs a named remote, which git then marks as the one to ask for what was left out. The URL is
+  // written each time, so a changed config takes effect.
+  const fetch = async (dir: string, depth: string[], timeout: number) => {
+    const named = await quiet($`git --git-dir=${dir} config remote.origin.url ${remote}`, 10_000);
+    if (named.code !== 0) return named.code;
+    const args = ["--filter=blob:none", ...depth, "origin", "+refs/heads/main:refs/heads/main"];
+    return (await quiet(
+      $`git --git-dir=${dir} -c protocol.version=2 fetch -q --no-tags --no-write-fetch-head ${args}`,
+      timeout,
+    )).code;
+  };
   // Before anything that needs disk, so day-old leftovers from earlier failures are gone before more space is used.
   await sweepStrayPacks();
-  if ((await quiet(fetch(remote), 60_000)).code === 0) return undefined;
-  const tmp = await Deno.makeTempDir({ prefix: "fh-records-status-" });
+  await sweepOldSwaps();
+  if (await exists(STATUS_CLONE) && await fetch(STATUS_CLONE, [], 90_000) === 0) return undefined;
+  // Beside the clones rather than in /tmp: the swap below is a rename, which cannot cross file systems.
+  const tmp = await Deno.makeTempDir({ dir: `${HOME}/.fh-records`, prefix: "status-" });
   try {
-    // Init only what git does not already recognize as a repository: a missing clone, or one a killed init left
-    // half-made. Init creates missing leading directories, so a first run needs nothing set up beforehand.
-    if ((await quiet($`git --git-dir=${STATUS_CLONE} rev-parse --git-dir`, 10_000)).code !== 0) {
-      const init = await quiet($`git init -q --bare ${STATUS_CLONE}`, 10_000);
-      if (init.code !== 0) return `git init exited ${init.code}`;
-    }
-    const clone = await quiet($`git clone -q --bare ${remote} ${`${tmp}/r.git`}`, 120_000);
-    if (clone.code !== 0) return clone.code === 124 ? "clone timed out" : `clone exited ${clone.code}`;
-    const seed = await quiet(fetch(`${tmp}/r.git`), 60_000);
-    if (seed.code !== 0) return `local fetch from the fresh clone exited ${seed.code}`;
+    const fresh = `${tmp}/new`;
+    const init = await quiet($`git init -q --bare ${fresh}`, 10_000);
+    if (init.code !== 0) return `git init exited ${init.code}`;
+    const code = await fetch(fresh, [`--depth=${SEED_COMMITS}`], 120_000);
+    if (code !== 0) return code === 124 ? "fresh clone timed out" : `fresh clone exited ${code}`;
+    // Exit 0 is not enough here (see above): a killed fetch must not put an empty clone in place of a good one.
+    const got = await quiet($`git --git-dir=${fresh} rev-parse --verify refs/heads/main`, 10_000);
+    if (got.code !== 0) return "fresh clone has no main";
+    await Deno.mkdir(STATUS_CLONE.replace(/\/[^/]*$/, ""), { recursive: true });
+    if (await exists(STATUS_CLONE)) await Deno.rename(STATUS_CLONE, `${tmp}/old`);
+    await Deno.rename(fresh, STATUS_CLONE);
   } finally {
     await Deno.remove(tmp, { recursive: true }).catch(() => {});
   }
+}
+
+/**
+ * Deletes `status-*` directories under ~/.fh-records that are over a day old: what a run killed while replacing the
+ * status clone left behind, up to a whole old clone. Best-effort, like sweepStrayPacks.
+ */
+async function sweepOldSwaps(): Promise<void> {
+  const dir = `${HOME}/.fh-records`;
+  try {
+    for await (const e of Deno.readDir(dir)) {
+      if (!e.isDirectory || !e.name.startsWith("status-")) continue;
+      const mtime = (await Deno.lstat(`${dir}/${e.name}`)).mtime?.getTime() ?? Date.now();
+      if (Date.now() - mtime > 86400_000) await Deno.remove(`${dir}/${e.name}`, { recursive: true });
+    }
+  } catch {
+    // Another run may be sweeping too, and a leftover that stays is only disk space.
+  }
+}
+
+/** Whether anything is at `path`. */
+async function exists(path: string): Promise<boolean> {
+  return await Deno.lstat(path).then(() => true, () => false);
 }
 
 /**
@@ -629,23 +711,42 @@ export function landings(commits: QueueCommit[], sinceMs: number): { at: string;
   });
 }
 
+/**
+ * The commits of the history pages before the first one that failed, and that page's number. Later pages are dropped, so
+ * that the history has an end rather than a hole. One failed page must not cost the report its queue.
+ */
+export function pagesBeforeFailure(
+  pages: PromiseSettledResult<QueueCommit[]>[],
+): { commits: QueueCommit[]; failed?: number } {
+  const commits: QueueCommit[] = [];
+  for (const [i, p] of pages.entries()) {
+    if (p.status === "rejected") return { commits, failed: i + 1 };
+    commits.push(...p.value);
+  }
+  return { commits };
+}
+
 /** Prints the queue and its recent events; returns the active claims, or an empty map when GitHub is unreachable. */
 async function printQueue(): Promise<Map<string, string>> {
   try {
-    const index = await $`gh api repos/${REPO}/contents/plans/queue/INDEX.md -H ${"Accept: application/vnd.github.raw"}`
-      .text();
+    // One commit for every request, so that a push in between cannot shift a commit past a page boundary, or show a
+    // claim in the index that the history does not have yet.
+    const head = (await $`gh api ${`repos/${REPO}/commits/main`} --jq .sha`.text()).trim();
+    const page = (n: number): Promise<QueueCommit[]> =>
+      $`gh api ${`repos/${REPO}/commits?sha=${head}&path=plans/queue/INDEX.md&per_page=100&page=${n}`}`.json();
+    const [index, pages] = await Promise.all([
+      $`gh api ${`repos/${REPO}/contents/plans/queue/INDEX.md?ref=${head}`} -H ${"Accept: application/vnd.github.raw"}`
+        .text(),
+      Promise.allSettled(Array.from({ length: HISTORY_PAGES }, (_, i) => page(i + 1))),
+    ]);
     const claims = activeClaims(index);
-    // Page back until the history covers both the last day and every active claim's commit; a claim from a long-running
-    // plan can sit hundreds of commits deep on a busy day.
-    const cutoff = Date.now() - HISTORY_MS;
-    const commits: QueueCommit[] = [];
-    for (let page = 1; page <= MAX_HISTORY_PAGES; page++) {
-      const batch: QueueCommit[] =
-        await $`gh api ${`repos/${REPO}/commits?path=plans/queue/INDEX.md&per_page=100&page=${page}`}`.json();
-      commits.push(...batch);
-      const oldest = commits.at(-1);
-      const coversDay = !oldest || new Date(oldest.commit.committer.date).getTime() < cutoff;
-      if (batch.length < 100 || (coversDay && [...claims].every(([id, plan]) => claimCommit(commits, id, plan)))) break;
+    const history = pagesBeforeFailure(pages);
+    const commits = history.commits;
+    if (history.failed !== undefined) {
+      console.log(
+        `== QUEUE HISTORY cut short: page ${history.failed} of ${HISTORY_PAGES} failed, so older claim times and landings ` +
+          "may be missing",
+      );
     }
     console.log("== QUEUE (main)");
     for (const l of index.split("\n")) if (l.startsWith("- [")) console.log(oneLine(l, 220));
@@ -660,7 +761,7 @@ async function printQueue(): Promise<Map<string, string>> {
     }
     const midnight = new Date();
     midnight.setHours(0, 0, 0, 0);
-    const day = landings(commits, cutoff);
+    const day = landings(commits, Date.now() - HISTORY_MS);
     const today = landings(commits, midnight.getTime()).length;
     console.log(`== LANDINGS (last 24h: ${day.length}, since local midnight: ${today}; newest first)`);
     for (const l of day) console.log(`${local(l.at)} ${l.plan}`);
@@ -793,11 +894,21 @@ export function placements(
   });
 }
 
-/** A checkout's live agent processes and the sessions that may be driving it. */
-async function sessions(cwd: string, recentCodex: Map<string, string>): Promise<{ procs: Procs; found: Session[] }> {
+/** What a checkout's sessions were found to be; `problem` is a report line when the last one could not be looked up. */
+type Found = { procs: Procs; found: Session[]; problem?: string };
+
+/**
+ * A checkout's live agent processes and the sessions that may be driving it. Only when nothing is live is the last Codex
+ * session looked up, to say what a dead slot was doing.
+ */
+async function sessions(cwd: string): Promise<Found> {
   const procs = await liveProcs(cwd);
   const claude = await claudeSession(cwd, procs.claude.length > 0);
-  return { procs, found: [...(claude ? [claude] : []), ...await codexSessions(cwd, procs, recentCodex)] };
+  const found = [...(claude ? [claude] : []), ...await liveCodexSessions(cwd, procs)];
+  if (found.some((s) => s.live)) return { procs, found };
+  const last = await lastCodexSession(cwd);
+  if (typeof last === "string") return { procs, found, problem: last };
+  return { procs, found: last ? [...found, last] : found };
 }
 
 /**
@@ -810,11 +921,10 @@ async function report(
   { label, cwd, log: monitorLog }: Checkout,
   claims: Map<string, string>,
   statesOnly: boolean,
-  recentCodex: Map<string, string>,
   where?: string,
-  seen?: { procs: Procs; found: Session[] },
+  seen?: Found,
 ) {
-  const { procs, found } = seen ?? await sessions(cwd, recentCodex);
+  const { procs, found, problem } = seen ?? await sessions(cwd);
   const shown = (p: string) => where ? `${where}:${p}` : p.replace(HOME, "~");
   if (!statesOnly) {
     const role = monitorLog ? " (completion monitor, not an executor)" : "";
@@ -825,15 +935,16 @@ async function report(
       }`,
     );
   }
-  if (found.length === 0) console.log(`${statesOnly ? `${label} ` : ""}no session found`);
+  if (problem) console.log(`${statesOnly ? `${label} ` : ""}${problem}`);
+  if (found.length === 0 && !problem) console.log(`${statesOnly ? `${label} ` : ""}no session found`);
   for (const s of driving(found)) {
-    // A long turn can push its own start out of the default tail; read the whole file before calling it unknown.
     const stateOf = (ev: any[]) => s.harness === "codex" ? codexState(ev) : claudeState(ev);
     const tail = await readTail(s.path);
     const events = parse(tail);
     let state = stateOf(events);
     if (state === "unknown") {
-      state = stateOf(parse(await readTail(s.path, Infinity)));
+      const boundary = /"(task_started|task_complete|turn_aborted)"/;
+      state = await stateFurtherBack(s.path, stateOf, s.harness === "codex" ? (l) => boundary.test(l) : () => true);
     }
     const ago = Math.round((Date.now() - s.mtime.getTime()) / 60000);
     const liveness = s.live ? "live" : "NO LIVE PROCESS";
@@ -906,7 +1017,7 @@ async function slotMode(slot: string, claims: Map<string, string>, statesOnly: b
     return;
   }
   const checkout = { label: slot, cwd, ...(slot === "landing" ? { log: MONITOR_LOG } : {}) };
-  await report(checkout, claims, statesOnly, await recentCodexRollouts(), me ?? Deno.hostname());
+  await report(checkout, claims, statesOnly, me ?? Deno.hostname());
 }
 
 if (import.meta.main) {
@@ -920,20 +1031,24 @@ if (import.meta.main) {
     await slotMode(slot, parseClaims(argAfter("--claims")), statesOnly);
   } else {
     console.log(`NOW ${local(new Date())} ${zone}`);
-    const claims = statesOnly ? new Map<string, string>() : await printQueue();
-    const [hosts, me, recentCodex] = await Promise.all([recordHosts(), localIdentity(), recentCodexRollouts()]);
+    // Side by side, since each mostly waits for a different server. Only printQueue prints.
+    const [claims, hosts, me] = await Promise.all([
+      statesOnly ? new Map<string, string>() : printQueue(),
+      recordHosts(),
+      localIdentity(),
+    ]);
     if (typeof hosts === "string") console.log(`== RECORDS unavailable (slots on other hosts not shown): ${hosts}`);
     for (const p of placements(await checkouts(), typeof hosts === "string" ? new Map() : hosts, me)) {
       if (p.kind === "local") {
-        await report(p.checkout, claims, statesOnly, recentCodex);
+        await report(p.checkout, claims, statesOnly);
       } else if (p.kind === "remote") {
         const { text, sshError } = await collectRemote(p.label, p.host, claims, statesOnly);
         // A slot names its new host only on its first push, so one that moved here from a deleted VM would otherwise read
         // as "not checked" until then. A recorded host that answers always wins.
         if (sshError !== undefined && p.here) {
-          const seen = await sessions(p.here.cwd, recentCodex);
+          const seen = await sessions(p.here.cwd);
           if (movedHere(seen.found, p.at)) {
-            await report(p.here, claims, statesOnly, recentCodex, undefined, seen);
+            await report(p.here, claims, statesOnly, undefined, seen);
             const line =
               `reported from this host: its last push came from ${p.host}, where ssh failed (${sshError}), ` +
               "and a live session in its checkout here is newer than that push";
@@ -973,6 +1088,31 @@ Deno.test("codexState reads the newest turn boundary", () => {
   }
 });
 
+/**
+ * A long turn's start sits far above the tail, and the blocks it is searched in fall anywhere: inside the boundary line,
+ * inside a multi-byte character, or within a line longer than a block. The newest boundary must win at every block size,
+ * since a wrong answer here reports a working executor as stopped or the other way round.
+ */
+Deno.test("stateFurtherBack finds the newest boundary whatever the block size", async () => {
+  const ev = (type: string, extra = {}) =>
+    JSON.stringify({ timestamp: T, type: "event_msg", payload: { type, ...extra } });
+  const filler = JSON.stringify({ type: "response_item", payload: { text: "Größe ✓ ".repeat(40) } });
+  const path = await Deno.makeTempFile();
+  try {
+    const long = [ev("task_started"), filler, ev("task_complete"), filler, ev("task_started"), filler, filler, filler];
+    const never = [filler, filler];
+    for (const [lines, want] of [[long, "running"], [long.slice(0, 4), "idle"], [never, "unknown"]] as const) {
+      await Deno.writeTextFile(path, lines.join("\n") + "\n");
+      for (const block of [41, 64, 333, 1 << 20]) {
+        const got = await stateFurtherBack(path, codexState, (l) => l.includes('"task_'), block);
+        if (got !== want) throw new Error(`block ${block}: ${got}, want ${want}`);
+      }
+    }
+  } finally {
+    await Deno.remove(path);
+  }
+});
+
 Deno.test("claudeState distinguishes idle, running, interrupts and API errors, and sees through compactions", () => {
   const a = (extra: object) => ({ type: "assistant", timestamp: T, ...extra });
   const u = (content: unknown) => ({ type: "user", timestamp: T, message: { content } });
@@ -998,6 +1138,52 @@ Deno.test("claudeState distinguishes idle, running, interrupts and API errors, a
 Deno.test("claudeProjectDir replaces every non-alphanumeric character", () => {
   const got = claudeProjectDir("/x/my_git/farhelm-fh-exec-1");
   if (!got.endsWith("/.claude/projects/-x-my-git-farhelm-fh-exec-1")) throw new Error(got);
+});
+
+/** A single failed request must cost only the older history, and a page after a gap must not pass as adjacent to it. */
+Deno.test("pagesBeforeFailure keeps the pages up to the first failure", () => {
+  const c = (message: string): QueueCommit => ({ commit: { message, committer: { date: T } } });
+  const ok = (m: string) => ({ status: "fulfilled" as const, value: [c(m)] });
+  const bad = { status: "rejected" as const, reason: new Error("502") };
+  const show = (r: ReturnType<typeof pagesBeforeFailure>) => `${r.commits.map((x) => x.commit.message)}|${r.failed}`;
+  const got = [show(pagesBeforeFailure([ok("a"), bad, ok("c")])), show(pagesBeforeFailure([ok("a"), ok("b")]))];
+  if (got.join(" ") !== "a|2 a,b|undefined") throw new Error(got.join(" "));
+});
+
+Deno.test("newestStateDb compares versions as numbers and ignores other files", () => {
+  const got = newestStateDb([
+    "state_9.sqlite",
+    "state_10.sqlite",
+    "state_10.sqlite-wal",
+    "logs_99.sqlite",
+    "state.sqlite",
+  ]);
+  if (got !== "state_10.sqlite") throw new Error(got);
+  if (newestStateDb(["logs_2.sqlite"]) !== undefined) throw new Error("no state file");
+});
+
+/**
+ * For a slot whose agent died, this picks the session the report shows. A sub-agent or `codex exec` thread started later
+ * in the same checkout must not win, or the report would describe a review instead of the executor. Nor may one whose
+ * rollout is gone, or the report would say there was no session at all.
+ */
+Deno.test("lastThread takes the newest interactive thread of exactly that checkout", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE threads (id TEXT, rollout_path TEXT, updated_at INTEGER, source TEXT, cwd TEXT)");
+  const add = db.prepare("INSERT INTO threads VALUES (?, ?, ?, ?, ?)");
+  for (
+    const row of [
+      ["old", "/r/old", 1, "cli", "/git/a"],
+      ["new", "/r/new", 2, "cli", "/git/a"],
+      ["exec", "/r/exec", 3, "exec", "/git/a"],
+      ["other", "/r/other", 4, "cli", "/git/a-clone"],
+      ["deleted", "/r/deleted", 5, "cli", "/git/a"],
+    ]
+  ) add.run(...row);
+  const got = JSON.stringify(lastThread(db, "/git/a", (p) => p !== "/r/deleted"));
+  if (got !== '{"id":"new","path":"/r/new"}') throw new Error(got);
+  if (lastThread(db, "/git/none", () => true) !== undefined) throw new Error("unknown checkout");
+  db.close();
 });
 
 Deno.test("isDelegate skips one-shot and service invocations only", () => {
