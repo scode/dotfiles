@@ -2,12 +2,12 @@
 name: scode-harness-shellout
 description: >
   Use when asked to start, spawn, run, or delegate work to a named-model agent (e.g. "astra agent", "opus agent",
-  "neon agent", "sol high agent", "sonnet subagent"), use another provider or harness, or use an agent/model the current
-  harness cannot launch natively. The user need not name this skill. Prefer supported native delegation when the launch
-  mechanism is open; honor an external mechanism selected by the user or caller. Also loaded by other skills for
-  foreign-harness launches, including to pick which CLI runs a model. Supplies the CLI choice and verified launch,
-  monitoring, resume, and kill mechanics for `codex exec`, `claude -p`, `muse exec`, `agy -p` (Antigravity),
-  `opencode run`, and `omp -p`; loading alone activates no session-wide behavior.
+  "neon agent", "grok agent", "sol high agent", "sonnet subagent"), use another provider or harness, or use an
+  agent/model the current harness cannot launch natively. The user need not name this skill. Prefer supported native
+  delegation when the launch mechanism is open; honor an external mechanism selected by the user or caller. Also loaded
+  by other skills for foreign-harness launches, including to pick which CLI runs a model. Supplies the CLI choice and
+  verified launch, monitoring, resume, and kill mechanics for `codex exec`, `claude -p`, `muse exec`, `agy -p`
+  (Antigravity), `grok -p`, `opencode run`, and `omp -p`; loading alone activates no session-wide behavior.
 ---
 
 # scode-harness-shellout
@@ -21,9 +21,9 @@ result, and what to do with the tree afterwards.
 ## Recognizing a delegation request
 
 Load this skill for requests such as "start an astra agent to review this", "have an opus agent investigate", "start a
-neon agent", "run a sonnet subagent", or "use a model your native agents don't support". Naming this skill in
-parentheses is unnecessary. A question about a model, or a model name appearing in task content, is not itself an
-instruction to launch an agent.
+neon agent", "run a sonnet subagent", "start a grok agent", or "use a model your native agents don't support". Naming
+this skill in parentheses is unnecessary. A question about a model, or a model name appearing in task content, is not
+itself an instruction to launch an agent.
 
 Honor the requested model and effort, and preserve any launch mechanism and constraints the user or caller has already
 selected. For a direct request that leaves the mechanism open, first check whether the current harness's native
@@ -60,16 +60,22 @@ The candidates, in order:
    caller passes on as a launch preference.
 2. The family's own harness (for external launches, including from inside that harness when its native tool cannot
    target the requested model or effort): `codex exec` for GPT, `claude -p` for Claude, `muse exec` for Muse, and `agy
-   -p` (Antigravity) for Gemini (including bare Gemini line names such as `neon`, `argon`, `hydrogen`, and `flash`).
-3. `omp -p`, for any model. It is the default for everything outside those four families (GLM, grok, mercury, and the
-   rest), and the next candidate for a GPT, Claude, Muse, or Gemini model whose own harness is not installed.
+   -p` (Antigravity) for Gemini (including bare Gemini line names such as `neon`, `argon`, `hydrogen`, and `flash`), and
+   `grok -p` for Grok (any version, including Grok 5, and a bare `grok`). For Grok the list ends here: see the rule
+   below.
+3. `omp -p`, for any model. It is the default for everything outside those five families (GLM, mercury, and the rest),
+   and the next candidate for a GPT, Claude, Muse, or Gemini model whose own harness is not installed.
 4. `opencode run`, when one of its providers serves the model.
 
-A CLI with no harness file here is never a candidate, even a vendor's own CLI for its own models (a grok CLI, say).
+A CLI with no harness file here is never a candidate, even a vendor's own CLI for its own models (a GLM CLI, say).
 
-Take the first candidate that is installed and can serve the model. A harness the user named for this launch is not
-replaced: if it cannot serve the model, report that instead of falling through. A standing preference that cannot serve
-the model falls through to the next candidate. The checks:
+Grok models run only through `grok -p`. When `grok` is missing, logged out, or does not list the requested model, stop
+and report which of those it was; do not try `omp -p` or `opencode run`, even though they may list the model. The only
+exception is a launch for which the user names another harness.
+
+For every other family, take the first candidate that is installed and can serve the model. A harness the user named for
+this launch is not replaced: if it cannot serve the model, report that instead of falling through. A standing preference
+that cannot serve the model falls through to the next candidate. The checks:
 
 - The CLI is on `PATH`. Every candidate needs this.
 - `omp -p`: the launch itself is the check. omp resolves the model before any model call, and an id it cannot resolve
@@ -77,6 +83,9 @@ the model falls through to the next candidate. The checks:
   says which provider to use and how to spell the id.
 - `opencode run`: `opencode providers list` shows a credential for the provider in the model id. Check instead of
   probing: a probe with a reachable model starts a paid run, and a launch with no model hangs.
+- `grok -p`: `grok --version` reports version 2 or later, and `grok models` lists the model. What it lists depends on
+  the account, so a Grok release may be missing because the login has no access to it yet. When it says it is not
+  authenticated or lists only `default`, grok is logged out.
 - `codex exec`, `claude -p`, `muse exec`, and `agy -p`: they serve their own family's models, and `PATH` is the only
   check. When `agy -p` is requested for a non-Gemini model, check `agy models` (an unsupported model also exits 1 before
   any model call).
@@ -91,8 +100,8 @@ retrying model by model.
 The caller supplies these inputs before an external launch, applying the request rules above when the mechanism is still
 open.
 
-- The launch mechanism: one of `codex exec`, `claude -p`, `muse exec`, `agy -p`, `opencode run`, or `omp -p`; or
-  `external`, which leaves the CLI to Choosing the external mechanism above; or `native`, the caller's own sub agent
+- The launch mechanism: one of `codex exec`, `claude -p`, `muse exec`, `agy -p`, `grok -p`, `opencode run`, or `omp -p`;
+  or `external`, which leaves the CLI to Choosing the external mechanism above; or `native`, the caller's own sub agent
   mechanism, to which the shell-out procedures below do not apply.
 - The model id and reasoning effort, both set explicitly on every launch.
 - Optionally, a launch preference: the user's own words naming a harness or provider for this model, which the caller
@@ -120,6 +129,7 @@ about to launch through it, then launch.
 | `claude -p`    | `harness/claude.md`                                        |
 | `muse exec`    | `harness/muse.md`                                          |
 | `agy -p`       | `harness/agy.md`                                           |
+| `grok -p`      | `harness/grok.md`                                          |
 | `opencode run` | `harness/opencode.md`                                      |
 | `omp -p`       | `harness/omp.md`                                           |
 | `native`       | nothing; no shell-out mechanics apply to native delegation |
@@ -157,9 +167,9 @@ These rules were each learned from a real incident and apply to every shelled-ou
   than N model failures: stop the batch and fix the path instead of judging each delegate separately.
 - Long tasks can exceed your shell tool's default timeout. Run them in the background and monitor them per the section
   below; use a foreground timeout only when it is shorter than the monitoring interval.
-- Permission bypass flags (`--yolo`, `--auto`, `--dangerously-skip-permissions`, `--approval-mode yolo`) disable
-  approval and trust checks for the delegate, and sandboxing where the harness has one. Use them only where you would
-  accept the same for the orchestrating session.
+- Permission bypass flags (`--yolo`, `--auto`, `--dangerously-skip-permissions`, `--always-approve`, `--approval-mode
+  yolo`) disable approval and trust checks for the delegate, and sandboxing where the harness has one. Use them only
+  where you would accept the same for the orchestrating session.
 
 ## Monitoring long-running delegates
 
@@ -214,10 +224,10 @@ the monitoring obligations below or any more frequent resource checks the caller
 
 A delegate that stops mid-task and is later continued with more input is resumed in the same session rather than
 relaunched. Resume works on every harness (verified with a planted codeword that each harness answered on the resumed
-turn: 2026-08-30 for codex, claude, muse, and opencode, 2026-10-19 for omp 18.12.3, and 2026-11-18 for agy 1.5.12).
-Resuming preserves context and can reuse cached input, but cache hits still count toward usage; resume for work or
-guidance, not for status polling. Whether a run stops, what it must produce before stopping, and what the continuation
-says are the caller's protocol; this skill supplies the mechanics common to every harness:
+turn: 2026-08-30 for codex, claude, muse, and opencode, 2026-10-19 for omp 18.12.3, 2026-11-18 for agy 1.5.12, and
+2027-01-01 for grok 2.0.31). Resuming preserves context and can reuse cached input, but cache hits still count toward
+usage; resume for work or guidance, not for status polling. Whether a run stops, what it must produce before stopping,
+and what the continuation says are the caller's protocol; this skill supplies the mechanics common to every harness:
 
 - Record the harness's session or thread id at launch; each harness file says where it comes from (a `--session-id` you
   generate, or an id the harness prints in its JSON stream). Without it there is no resume, only a relaunch that throws

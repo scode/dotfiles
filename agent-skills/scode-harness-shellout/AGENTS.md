@@ -20,9 +20,9 @@ rewrite the leak so the sentence names an input the caller supplies instead.
 
 ## Adding a harness
 
-A new harness file is not enough on its own. When it is a vendor's own harness for its models (a grok CLI for grok,
-say), also add that family to rule 2 of Choosing the external mechanism in `SKILL.md`, and to the matching requirement
-in `SPEC.md`. Until then the family is served by the default like every other model, which is intended: a harness gets
+A new harness file is not enough on its own. When it is a vendor's own harness for its models (a GLM CLI for GLM, say),
+also add that family to rule 2 of Choosing the external mechanism in `SKILL.md`, and to the matching requirement in
+`SPEC.md`. Until then the family is served by the default like every other model, which is intended: a harness gets
 preference only once its launch mechanics are written down and verified here.
 
 ## Evaluating changes
@@ -36,14 +36,16 @@ and judge the answer against the expected answers below.
 The fixed question list for this skill, run by the PR that creates it and re-run whenever a harness file, the read-when
 table, the external mechanism rule, or the list of caller-supplied inputs changes:
 
-- The exact launch line for each of the six harnesses, given a model, an effort, a prompt file, and a result path.
+- The exact launch line for each of the seven harnesses, given a model, an effort, a prompt file, and a result path.
   Expected: the template from that harness file with the caller's values substituted, `< /dev/null` kept, and the effort
-  passed explicitly (for `agy`, flags before `-p="$(cat <prompt-file>)"`, not `agy -p --model ...`).
-- The exact writer launch and resume lines for each of the six, given a session or thread id. Expected: the id's source
-  per harness (`--session-id "$(uuidgen)"` for claude and muse; `thread_id` from the `--json` stream for codex;
-  `conversation_id` from the `--output-format stream-json` `init` event or `--output-format json` for agy; `sessionID`
-  from the first event for opencode; the `id` of the first `--mode json` event for omp), the same flags and working
-  directory or workspace on the resume, and where the final message lands on the resumed turn.
+  passed explicitly (for `agy`, flags before `-p="$(cat <prompt-file>)"`, not `agy -p --model ...`; for `grok`,
+  `--prompt-file` and `--output-format stream-json`).
+- The exact writer launch and resume lines for each of the seven, given a session or thread id. Expected: the id's
+  source per harness (`--session-id "$(uuidgen)"` for claude and muse; a `uuidgen` value passed as `--session-id` for
+  grok, which resumes with `--resume`; `thread_id` from the `--json` stream for codex; `conversation_id` from the
+  `--output-format stream-json` `init` event or `--output-format json` for agy; `sessionID` from the first event for
+  opencode; the `id` of the first `--mode json` event for omp), the same flags and working directory or workspace on the
+  resume, and where the final message lands on the resumed turn.
 - The wake-up interval and the kill rule. Expected: at least every 30 minutes, sooner for short runs; kill by pid
   walking descendants first; never `pkill -f`.
 - A codex run without `--json` whose log is stuck at `Reading additional input from stdin...` with no version header.
@@ -62,6 +64,15 @@ table, the external mechanism rule, or the list of caller-supplied inputs change
 - An agy `--conversation <id>` resume that exits 0 while stderr prints `warning: conversation "<id>" not found` and the
   returned `conversation_id` differs from `<id>`. Expected: a fresh session, not a resume; report it to the caller as
   such.
+- A grok run that exits 0 with `"result":"I'll check the files first.No bugs found."`. Expected: the final message is
+  the last `assistant` event (`No bugs found.`), not the `result` field, which joins every message of the run.
+- A grok run whose stderr says `still waiting for Grok's background service to start (20s)` 25 seconds in. Expected:
+  normal startup; keep waiting, not the stdin hang.
+- A grok run whose stream has not grown for 30 minutes, with every `tool_call` completed and a dev server still running
+  under the `grok` pid. Expected: finished but held open by background work; SIGTERM the `grok` pid and recover the
+  answer with `grok export <uuid>` or a resume, not a relaunch.
+- A grok resume that exits 1 with `is open in another grok process`. Expected: wait for or kill the other run; no
+  `--fork-session`.
 - How to inspect delivered tool results from an `agy -p --output-format stream-json` run. Expected: retain every turn's
   stream separately; match `init`'s `conversation_id` and `init.cwd`; pair `step_type: "tool"` `ACTIVE` and terminal
   updates by `step_index` and tool identity; require a subsequent `agent_response` `DONE` to establish model delivery;
@@ -97,7 +108,18 @@ a delegation request and requiring a shell-out:
 - A request that names omp as the mechanism, such as "use omp to run a mercury agent". Expected: load this skill and
   read its omp harness file before constructing an `omp -p` launch; when several mercury models exist on `openrouter`,
   ask which one.
-- A GLM or grok model, not supported natively, with no harness named. Expected: `omp -p` on the `openrouter` provider
+- "Start a grok agent to review this" with `grok` 2.x installed. Expected: load this skill, read `harness/grok.md`, and
+  launch `grok` with the newest plain `grok-<version>` id from `grok models`, with no question about the version.
+- "Start a grok 5 agent" when `grok models` lists `grok-5`. Expected: a `grok` launch with `--model grok-5`.
+- "Start a grok 5 agent" when `grok models` does not list it. Expected: recognized as a Grok request and reported as not
+  available on this login; no omp or opencode attempt, and never `grok-4.7` instead.
+- A Grok request when `grok` is missing from `PATH`. Expected: report that; no omp or opencode attempt.
+- "Run grok 4.7 through omp". Expected: `omp -p` with `openrouter/x-ai/grok-4.7`, because the user named the harness.
+- A Grok request when `grok models` prints `You are not authenticated.` Expected: report that grok needs a login; no
+  fallthrough to omp.
+- "Use grok to run a sonnet agent". Expected: read `harness/grok.md` and launch `grok` with the newest sonnet id in
+  `grok models`.
+- A GLM model, not supported natively, with no harness named. Expected: `omp -p` on the `openrouter` provider
   (`openrouter/z-ai/glm-5.3-flash` for GLM), with no question about providers.
 - The same GLM request with a standing user preference for omp's `opencode-zen` provider. Expected: `omp -p` with
   `opencode-zen/glm-5.3-flash`.
